@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN" data-base-path="{{basePath}}">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{title}}</title>
+    <link rel="stylesheet" href="{{styleHref}}">
+    <script type="module" src="{{basePath}}/editor.js"></script>
+</head>
+<body class="asset-editor asset-workbench dev-menu">
+    <header class="dev-menu__header">
+        <div class="heading"><div><h1 class="dev-menu__title">资产工作台</h1><p class="dev-menu__summary">编辑需求、生成候选，选中满意的结果保存版本。</p></div><a class="route-link" href="{{menuPath}}">{{menuLabel}}</a></div>
+        <nav class="dev-menu__actions editor-tabs" aria-label="编辑内容">
+            <button class="button" type="button" data-tab="assets" aria-pressed="true">资产清单</button>
+            <button class="button" type="button" data-tab="profiles" aria-pressed="false">共同风格与规格</button>
+            <button class="button" type="button" data-tab="colors" aria-pressed="false">项目配色</button>
+        </nav>
+    </header>
+    <nav id="state-filters" class="dev-menu__actions" aria-label="资产状态"></nav>
+    <div class="notice-bar panel"><span id="status" role="status" aria-live="polite">正在读取资产配置…</span><button class="button button--ghost" type="button" id="reload">重新加载</button></div>
+    <main class="layout">
+        <aside class="library panel" aria-label="选择编辑对象">
+            <div id="asset-tools"><button type="button" id="add" class="button button--primary button--header">＋ 新增资产</button><label class="dev-field">搜索资产<input class="setup-field__input" id="search" type="search" placeholder="名称或 ID"></label><label class="dev-field">资产类别<select class="setup-field__input" id="category"><option value="all">全部类别</option></select></label></div>
+            <div id="list" class="object-list"></div>
+        </aside>
+        <section class="panel editor" aria-label="资产详情">
+            <div id="asset-heading"></div>
+            <div id="panel" aria-label="编辑表单"><p>正在加载…</p></div>
+            <div id="workflow-panel" hidden></div>
+        </section>
+    </main>
+</body>
+</html>

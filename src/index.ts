@@ -2,6 +2,14 @@ export {
     newConfigTool,
 } from './ConfigTool';
 
+export {
+    mountDevMenu,
+    createDevTools,
+    createConfigToolEntry,
+    createDesignWorkbookEntry,
+    createAssetWorkbenchEntry,
+} from './DevMenu';
+
 export type {
     ConfigModuleTree,
     ConfigRepository,
@@ -28,3 +36,14 @@ export type {
     StructureFieldType,
     StructureSchema
 } from './ConfigTool';
+
+export type {
+    ConfigToolEntryOptions,
+    DevMenuOptions,
+    DevToolDefinition,
+    DevToolHandle,
+    DevToolMountContext,
+    DevToolsController,
+    DevToolsOptions,
+    StaticRouteToolEntryOptions
+} from './DevMenu';

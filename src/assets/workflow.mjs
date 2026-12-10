@@ -1,0 +1,144 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { readProject, listJobs, readJob, saveJob, prepare, decide, checkCurrent, withLock, digest, readJson, jobDirectory, localPath } from './pipeline.mjs';
+import { runCodex, collectCodex, codexStatus } from './codex.mjs';
+import { exportImage } from './images.mjs';
+import { normalizeAssetOptions } from './options.mjs';
+
+const fail = (message, status = 409) => Object.assign(new Error(message), { status });
+const alive = (pid) => {
+    if (!Number.isInteger(pid) || pid < 1) return false;
+    try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
+};
+const revision = (job) => digest(JSON.stringify(job));
+export const imageUrl = (id, edge = 'preview', basePath = '/dev/assets') => `${basePath}/image?job=${encodeURIComponent(id)}&edge=${edge}`;
+
+export function createAssetWorkflow(root, { run = runCodex, status = codexStatus, ...rest } = {}) {
+    const opts = normalizeAssetOptions(rest);
+    const active = new Set();
+    let queue = Promise.resolve();
+    const isActive = (job) => active.has(job.id) || (['queued', 'running'].includes(job.status)
+        && !job.attempts.at(-1)?.finishedAt && alive(job.childPid ?? job.runnerPid));
+
+    // Only short commits wait for a competing writer; generation never holds this lock.
+    async function transaction(action) {
+        for (let attempt = 0; ; attempt++) {
+            try { return await withLock(root, action, opts); }
+            catch (error) {
+                if (!error.message.startsWith('已有资产操作') || attempt >= 40) throw error;
+                await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+        }
+    }
+
+    async function snapshot() {
+        const project = await readProject(root, opts);
+        const jobs = await Promise.all((await listJobs(root, opts)).map(async (job) => {
+            let stale = '';
+            try { await checkCurrent(root, job, opts); } catch (error) { stale = error.message; }
+            const running = isActive(job);
+            return {
+                ...job,
+                revision: revision(job),
+                stale,
+                active: running,
+                displayStatus: ['queued', 'running'].includes(job.status) && !running ? 'unknown' : job.status,
+                preview: job.sha256 ? imageUrl(job.id, 'preview', opts.basePath) : null
+            };
+        }));
+        const states = Object.fromEntries(project.assets.map((asset) => {
+            const history = jobs.filter((job) => job.spec.assetId === asset.id);
+            const latest = history.at(-1);
+            const pending = history.filter((job) => job.status === 'candidate' && !job.stale && !job.report?.errors.length);
+            const approved = history.filter((job) => job.status === 'approved' && !job.stale)
+                .sort((a, b) => a.approval.at.localeCompare(b.approval.at)).at(-1);
+            const needsSelection = pending.some((job) => !approved || job.createdAt > approved.approval.at);
+            const unresolved = history.some((job) => ['queued', 'running', 'unknown'].includes(job.status) && !job.active);
+            const state = history.some((job) => job.active) ? 'running' : unresolved ? 'issue' : needsSelection ? 'review'
+                : latest && (latest.stale || ['failed', 'rejected'].includes(latest.displayStatus) || latest.report?.errors.length) ? 'issue'
+                : approved ? 'approved' : 'ready';
+            return [asset.id, { state, latest: latest?.id ?? null, pending: pending.map((job) => job.id), approved: approved?.id ?? null }];
+        }));
+        const manifest = await readJson(localPath(root, `${opts.publicDir}/${opts.releasePrefix}/manifest.json`), null);
+        return { jobs, states, masters: project.masters, colors: project.colors, published: manifest?.assets ?? {} };
+    }
+
+    function enqueue(job) {
+        active.add(job.id);
+        queue = queue.then(async () => {
+            try {
+                await run(root, job.id, { transaction, ...opts });
+            } catch (error) {
+                await transaction(async () => {
+                    const current = await readJob(root, job.id, opts);
+                    if (['queued', 'prepared', 'running', 'unknown'].includes(current.status)) {
+                        current.status = current.attempts.length ? 'unknown' : 'failed';
+                        current.error = error.message;
+                        await saveJob(root, current, opts);
+                    }
+                });
+            } finally { active.delete(job.id); }
+        }).catch(() => { active.delete(job.id); }); // Persisted running state remains recoverable if a commit fails.
+    }
+
+    async function action(body) {
+        if (body.action === 'generate') {
+            const job = await transaction(async () => {
+                const jobs = await listJobs(root, opts);
+                const [catalog, design] = await Promise.all([opts.catalogPath, opts.designPath].map((file) => readFile(localPath(root, file), 'utf8')));
+                if (body.revision !== digest(catalog + '\0' + design)) throw fail('需求已变化，请重新加载后生成。');
+                const history = jobs.filter((entry) => entry.spec.assetId === body.assetId);
+                if (history.some((entry) => isActive(entry))) throw fail('该资产已有任务排队或运行中。');
+                if (history.some((entry) => ['running', 'queued', 'unknown'].includes(entry.status))) throw fail('先收集或确认结束结果待核对的任务，再生成新候选。');
+                const asset = JSON.parse(catalog).assets.find((entry) => entry.id === body.assetId);
+                const route = body.route ?? asset?.route;
+                if (!['codex', 'svg'].includes(route)) throw fail('请选择 Codex 生图或按描述生成 SVG。', 422);
+                const prepared = await prepare(root, body.assetId, {
+                    ...opts,
+                    route,
+                    stage: body.stage ?? 'production',
+                    styleReference: body.styleReference,
+                    variant: randomUUID(),
+                    edit: body.parent || undefined,
+                    correction: body.correction || ''
+                });
+                prepared.status = 'queued';
+                prepared.runnerPid = process.pid;
+                await saveJob(root, prepared, opts);
+                enqueue(prepared);
+                return prepared;
+            });
+            return { job: job.id };
+        }
+        return transaction(async () => {
+            const job = await readJob(root, body.job, opts);
+            if (body.revision !== revision(job)) throw fail('该候选状态已变化，请刷新后操作。');
+            if (isActive(job)) throw fail('任务仍在运行，完成后才能操作。');
+            if (body.action === 'collect') {
+                if (!['running', 'unknown'].includes(job.status)) throw fail('此任务没有待收集的结果。');
+                await collectCodex(root, job.id, { allowStale: true, ...opts });
+            } else if (body.action === 'dismiss') {
+                if (!['queued', 'running', 'unknown'].includes(job.status) || body.confirmed !== true) throw fail('请先核对已有输出，并确认结束此次任务。');
+                job.status = 'failed';
+                job.error = '已核对并结束；再次生成将创建新候选。';
+                await saveJob(root, job, opts);
+            } else if (body.action === 'save') {
+                await decide(root, job.id, { master: body.master === true, ...opts });
+            } else if (['approve', 'reject', 'master'].includes(body.action)) {
+                await decide(root, job.id, { reviewer: body.reviewer, note: body.note, reject: body.action === 'reject', master: body.action === 'master', ...opts });
+            } else throw fail('不支持的工作台操作。', 400);
+            return { job: job.id };
+        });
+    }
+
+    async function image(id, edge) {
+        const job = await readJob(root, id, opts);
+        if (!job.sha256) throw fail('此任务尚无候选图片。', 404);
+        if (edge === 'preview') return exportImage(await readFile(path.join(jobDirectory(root, id, opts), 'output.png')), job.spec, 256);
+        if (!job.spec.exports.includes(Number(edge)) || !/^\d+$/.test(edge)) throw fail('无效预览尺寸。', 400);
+        return readFile(path.join(jobDirectory(root, id, opts), `${edge}.png`));
+    }
+
+    return { snapshot, action, image, status, idle: () => queue };
+}

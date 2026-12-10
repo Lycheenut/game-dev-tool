@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN" data-base-path="{{basePath}}">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{title}}</title>
+    <link rel="stylesheet" href="{{styleHref}}">
+    <script type="module" src="{{basePath}}/client.mjs"></script>
+</head>
+<body class="workbook dev-menu">
+    <header class="dev-menu__header">
+        <div class="heading">
+            <div>
+                <h1 class="dev-menu__title">{{heading}}</h1>
+                <p class="dev-menu__summary">{{summary}}</p>
+            </div>
+            <a class="route-link" href="{{menuPath}}">{{menuLabel}}</a>
+        </div>
+        <nav id="book-tabs" class="dev-menu__actions book-tabs" aria-label="作业本"></nav>
+    </header>
+    <div class="statusbar panel">
+        <p id="notice" role="status" aria-live="polite">正在读取项目中的作业…</p>
+        <div class="dev-menu__actions">
+            <button id="draft-download" class="button button--ghost">备份草稿（JSON）</button>
+            <button id="reload" class="button button--ghost">重新加载</button>
+        </div>
+    </div>
+    <main class="layout">
+        <aside class="library panel" aria-label="作业列表">
+            <div class="library-title"><h2 id="library-title">我的作业</h2><button id="new" class="button">＋ 新建</button></div>
+            <label class="search-label" for="search">查找名称、编号或正文</label>
+            <input id="search" class="setup-field__input" type="search" placeholder="搜索这本作业">
+            <label id="status-filter-label" class="filter" hidden>筛选状态<select id="status-filter" class="setup-field__input"><option value="">全部状态</option></select></label>
+            <p id="counts" class="muted"></p>
+            <nav id="records" aria-label="设定条目"></nav>
+        </aside>
+        <section id="editor" class="editor panel" aria-label="分步填写"></section>
+        <aside id="reference" class="reference panel" aria-label="填写参考"></aside>
+    </main>
+    <dialog id="new-dialog" class="dev-dialog" aria-labelledby="new-dialog-title">
+        <form id="new-form">
+            <div class="dialog-heading"><h2 id="new-dialog-title">新建一份作业</h2><button type="button" id="close-dialog" class="button button--ghost">关闭</button></div>
+            <input id="new-kind" type="hidden"><input id="new-parent" type="hidden">
+            <label id="record-type-label" class="dev-field" hidden><span id="record-type-title">类型</span><select id="new-record-type" class="setup-field__input"></select></label>
+            <p id="parent-label" class="hint" hidden></p>
+            <label id="new-number-label" class="dev-field" hidden>编号<input id="new-number" class="setup-field__input" maxlength="200"></label>
+            <label class="dev-field">名称<input id="new-name" class="setup-field__input" maxlength="200" required placeholder="可以先使用暂名"></label>
+            <p id="create-error" role="alert" class="error"></p>
+            <button type="submit" class="button button--primary">创建并开始填写</button>
+        </form>
+    </dialog>
+</body>
+</html>

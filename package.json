@@ -1,24 +1,32 @@
 {
-  "name": "@lycheenut/game-config-tool",
-  "version": "0.3.4",
+  "name": "@lycheenut/game-dev-tool",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "style": "./style.css",
   "exports": {
     ".": "./src/index.ts",
     "./style.css": "./style.css",
-    "./node": "./src/nodeMiddleware.mjs",
-    "./codegen": "./src/codegen.mjs"
+    "./node": "./src/node.mjs",
+    "./codegen": "./src/codegen.mjs",
+    "./design": "./src/design/index.mjs",
+    "./assets": "./src/assets/index.mjs"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test",
     "test:page": "node manual-test-page/server.mjs"
   },
+  "dependencies": {
+    "markdown-it": "^15.0.3",
+    "sharp": "^0.35.4",
+    "yaml": "^2.9.1"
+  },
   "devDependencies": {
     "typescript": "~5.7.2"
   },
   "bin": {
-    "game-config-codegen": "./src/codegenCli.mjs"
+    "game-config-codegen": "./src/codegenCli.mjs",
+    "game-asset-tool": "./src/assets/cli.mjs"
   }
 }

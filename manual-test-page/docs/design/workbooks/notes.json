@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "title": "Demo Notes Workbook",
+  "sources": [],
+  "records": [
+    {
+      "id": "note-1",
+      "kind": "note",
+      "parentId": null,
+      "values": {
+        "name": "Sample Note",
+        "summary": "Example design note entry."
+      },
+      "updatedAt": "2026-12-10T00:00:00.000Z"
+    }
+  ]
+}

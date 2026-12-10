@@ -1,0 +1,312 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, readFile, rm, unlink } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import sharp from 'sharp';
+import {
+    readProject,
+    prepare,
+    importCandidate,
+    decide,
+    release,
+    activateRelease,
+    readJson,
+    saveJson,
+    readJob,
+    jobDirectory,
+    digest,
+    checkCurrent,
+    withLock,
+    inspectImage,
+    compositeEdit,
+    submitComfy,
+    collectComfy,
+    runCodex,
+    collectCodex,
+    runBatch,
+    executeCodex,
+    renderReview
+} from '../src/assets/index.mjs';
+
+async function fixture(t) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'game-dev-tool-assets-'));
+    t.after(async () => {
+        const resolved = path.resolve(root);
+        assert.equal(path.dirname(resolved), path.resolve(os.tmpdir()));
+        assert.ok(path.basename(resolved).startsWith('game-dev-tool-assets-'));
+        await rm(resolved, { recursive: true, force: true });
+    });
+    await mkdir(path.join(root, 'art'));
+    await writeFile(path.join(root, 'DESIGN.md'), '---\ncolors:\n  primary: "#63BDE6"\n  secondary: "#72D6B7"\n  surface: "#F8FDFF"\n---\n', 'utf8');
+    await writeFile(path.join(root, 'moves.md'), '## 拥抱\n费用：2\n', 'utf8');
+    await saveJson(path.join(root, 'art/catalog.json'), {
+        version: 1,
+        profiles: {
+            skill: { style: 'skills', canvas: [1024, 1024], exports: [32, 64], background: 'opaque', prompt: '彩色铅笔，动作清楚。' }
+        },
+        assets: ['move.1.art', 'move.2.art'].map((id) => ({ id, name: '拥抱', profile: 'skill', route: 'codex', source: 'moves.md', heading: '拥抱', brief: '两个伙伴拥抱。' }))
+    });
+    return root;
+}
+const picture = (color = '#63BDE6') => sharp({ create: { width: 128, height: 128, channels: 4, background: color } }).png().toBuffer();
+const jsonResponse = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json', 'x-request-id': 'test-request' } });
+async function approved(t, root, id = 'move.1.art', options = {}) {
+    const job = await prepare(root, id, options);
+    await importCandidate(root, job.id, await picture());
+    return decide(root, job.id, { reviewer: 'test-reviewer', master: options.stage !== 'production' });
+}
+
+test('asset catalog: YAML values, unique IDs and source headings are validated', async (t) => {
+    const root = await fixture(t);
+    const project = await readProject(root);
+    assert.equal(project.colors.primary, '#63BDE6');
+    await writeFile(path.join(root, 'DESIGN.md'), '---\ncolors:\n  primary: "#FFFFFF"\n  primary: "#000000"\n---\n', 'utf8');
+    await assert.rejects(readProject(root), /unique/i);
+});
+
+test('asset jobs: identical recipe reuses work; numerical doc edits do not regenerate art', async (t) => {
+    const root = await fixture(t);
+    const catalog = await readJson(path.join(root, 'art/catalog.json'));
+    catalog.assets[0].needsBrief = true;
+    await saveJson(path.join(root, 'art/catalog.json'), catalog);
+    const first = await prepare(root, 'move.1.art');
+    await checkCurrent(root, first);
+    await writeFile(path.join(root, 'moves.md'), '## 拥抱\n费用：3\n', 'utf8');
+    assert.equal((await prepare(root, 'move.1.art')).id, first.id);
+    assert.notEqual((await prepare(root, 'move.1.art', { variant: '2' })).id, first.id);
+    await assert.rejects(prepare(root, '../x'), /未知/);
+    assert.throws(() => readJob(root, '../../x'), /无效/);
+    catalog.assets[0].brief = ' ';
+    await saveJson(path.join(root, 'art/catalog.json'), catalog);
+    await assert.rejects(prepare(root, 'move.1.art'), /画面描述/);
+});
+
+test('asset style references: optional for production, only explicitly referenced jobs follow master changes', async (t) => {
+    const root = await fixture(t);
+    const independent = await prepare(root, 'move.1.art', { stage: 'production' });
+    assert.deepEqual(independent.spec.references, []);
+    await importCandidate(root, independent.id, await picture());
+    await decide(root, independent.id, { reviewer: 'test' });
+    await release(root, 'without-reference', [independent.id], 'test');
+    await assert.rejects(prepare(root, 'move.1.art', { stage: 'production', styleReference: 'master' }), /参考/);
+    const master = await approved(t, root);
+    const job = await prepare(root, 'move.2.art', { stage: 'production', styleReference: 'master' });
+    assert.equal(job.spec.references[0].sha256, master.sha256);
+    const withoutReference = await prepare(root, 'move.2.art', { stage: 'production' });
+    assert.deepEqual(withoutReference.spec.references, []);
+    assert.notEqual(withoutReference.id, job.id);
+    const newMaster = await prepare(root, 'move.1.art', { variant: '2' });
+    await importCandidate(root, newMaster.id, await picture('#FF0000'));
+    await decide(root, newMaster.id, { reviewer: 'test-reviewer', master: true });
+    await assert.rejects(checkCurrent(root, job), /母版/);
+    await checkCurrent(root, independent);
+    await checkCurrent(root, withoutReference);
+});
+
+test('asset checks: reject fake transparency, partial opaque backgrounds and empty images', async () => {
+    const spec = { canvas: [128, 128], exports: [64], background: 'transparent' };
+    assert.match((await inspectImage(await picture(), spec)).errors.join(), /透明/);
+    assert.match((await inspectImage(await picture('#00000000'), spec)).errors.join(), /完全透明/);
+    assert.match((await inspectImage(await picture('#63BDE680'), { ...spec, background: 'opaque' })).errors.join(), /完整背景/);
+});
+
+test('asset repair: mask preserves original pixels and feathers in premultiplied alpha', async () => {
+    const png = (data) => sharp(Buffer.from(data), { raw: { width: 3, height: 1, channels: 4 } }).png().toBuffer();
+    const original = [10, 20, 30, 0, 200, 0, 0, 128, 1, 2, 3, 255];
+    const edit = [99, 88, 77, 255, 0, 100, 0, 255, 44, 55, 66, 128];
+    const mask = [0, 0, 0, 255, 0, 0, 0, 128, 0, 0, 0, 0];
+    const output = await sharp(await compositeEdit(await png(original), await png(edit), await png(mask))).raw().toBuffer();
+    assert.deepEqual([...output.subarray(0, 4)], original.slice(0, 4));
+    assert.deepEqual([...output.subarray(8, 12)], edit.slice(8, 12));
+    assert.deepEqual([...output.subarray(4, 8)], [67, 66, 0, 191]);
+});
+
+test('asset approvals: actual provenance and stale recipe checks', async (t) => {
+    const root = await fixture(t);
+    const job = await prepare(root, 'move.1.art');
+    const candidate = await importCandidate(root, job.id, await picture(), { provider: 'krita', model: null });
+    assert.equal(candidate.provenance.model, null);
+    const catalog = await readJson(path.join(root, 'art/catalog.json'));
+    catalog.assets[0].brief = '改变构图';
+    await saveJson(path.join(root, 'art/catalog.json'), catalog);
+    await assert.rejects(decide(root, job.id), /过期/);
+});
+
+test('asset releases: approval gates publishing without game-integration metadata; rollback checks integrity', async (t) => {
+    const root = await fixture(t);
+    const master = await approved(t, root);
+    await assert.rejects(release(root, 'bad', [master.id], 'test'), /production/);
+    const pending = await prepare(root, 'move.1.art', { stage: 'production' });
+    await assert.rejects(release(root, 'unapproved', [pending.id], 'test'), /已审核/);
+    const first = await approved(t, root, 'move.1.art', { stage: 'production' });
+    assert.equal(Object.hasOwn(first, 'maturity'), false);
+    const catalog = await readJson(path.join(root, 'art/catalog.json'));
+    catalog.assets[0].maturity = 'design';
+    await saveJson(path.join(root, 'art/catalog.json'), catalog);
+    await release(root, 'v1', [first.id], 'test');
+    const second = await approved(t, root, 'move.2.art', { stage: 'production' });
+    const v2 = await release(root, 'v2', [second.id], 'test');
+    assert.deepEqual(Object.keys(v2.assets), ['move.1.art', 'move.2.art']);
+    assert.match(v2.assets['move.1.art'].files[32], /\/v1\//);
+    await activateRelease(root, 'v1');
+    assert.equal((await readJson(path.join(root, 'public/assets/manifest.json'))).version, 'v1');
+    await unlink(path.join(root, 'public' + v2.assets['move.2.art'].files[32]));
+    await assert.rejects(activateRelease(root, 'v2'), { code: 'ENOENT' });
+    assert.equal((await readJson(path.join(root, 'public/assets/manifest.json'))).version, 'v1');
+});
+
+test('ComfyUI adapter: API workflow submission, pending history and single output collection', async (t) => {
+    const root = await fixture(t);
+    const job = await prepare(root, 'move.1.art');
+    const workflow = path.join(root, 'workflow.json');
+    await saveJson(workflow, { 1: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } }, 2: { class_type: 'SaveImage', inputs: {} } });
+    await submitComfy(root, job.id, workflow, {
+        subfolder: 'test-project',
+        fetchImpl: async (url, request) => {
+            assert.match(url, /\/prompt$/);
+            assert.equal(JSON.parse(request.body).prompt[1].inputs.text, job.prompt);
+            return jsonResponse({ prompt_id: 'p1' });
+        }
+    });
+    assert.equal((await collectComfy(root, job.id, { fetchImpl: async () => jsonResponse({}) })).status, 'running');
+    const result = await collectComfy(root, job.id, {
+        fetchImpl: async (url) => url.includes('/history/')
+            ? jsonResponse({ p1: { status: { completed: true }, outputs: { 2: { images: [{ filename: 'output.png', type: 'output' }] } } } })
+            : new Response(await picture())
+    });
+    assert.equal(result.provenance.provider, 'comfyui');
+    assert.equal(result.provenance.model, null);
+});
+
+test('asset review: prompts are escaped, candidate images are embedded, configurable labels and links', async (t) => {
+    const root = await fixture(t);
+    const catalog = await readJson(path.join(root, 'art/catalog.json'));
+    catalog.assets[0].brief = '<script>alert("bad")</script>';
+    await saveJson(path.join(root, 'art/catalog.json'), catalog);
+    const job = await prepare(root, 'move.1.art');
+    await importCandidate(root, job.id, await picture());
+    const html = await renderReview(root, { projectName: 'SampleGame', profileLabels: { skill: '技能插图' } });
+    assert.ok(html.includes('SampleGame · 资产评审'));
+    assert.ok(html.includes('技能插图'));
+    assert.ok(html.includes('&lt;script&gt;'));
+    assert.ok(!html.includes('<script>alert'));
+    assert.ok(html.includes('data:image/png;base64,'));
+    assert.ok(html.includes('长边 32px · 1:1'));
+    assert.ok(!html.includes('href="/dev/assets/edit'));
+    assert.ok((await renderReview(root, { editable: true })).includes('href="/dev/assets/edit?asset=move.1.art"'));
+});
+
+test('asset workspace: a competing writer cannot enter a locked workspace', async (t) => {
+    const root = await fixture(t);
+    await withLock(root, async () => { await assert.rejects(withLock(root, async () => {}), /已有资产操作/); });
+    await withLock(root, async () => {});
+});
+
+const cliStatus = async () => ({ authenticated: true, version: 'codex-cli test', cli: { command: 'unused', prefix: [] } });
+async function cliOutput(directory, options = {}) {
+    const file = path.join(directory, 'cli-output.png');
+    await writeFile(file, options.bytes ?? await picture());
+    await saveJson(path.join(directory, 'cli-result.json'), { output_path: options.output ?? file, source_path: null, error: null });
+    await writeFile(path.join(directory, 'cli-events.jsonl'), JSON.stringify({ type: 'thread.started', thread_id: 'test-thread' }) + '\n'
+        + JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 123 } }) + '\n', 'utf8');
+}
+
+test('Codex adapter: native CLI contract, exact output collection and truthful model provenance', async (t) => {
+    const root = await fixture(t);
+    const job = await prepare(root, 'move.1.art');
+    let calls = 0;
+    const options = {
+        status: cliStatus,
+        execute: async ({ directory, args, prompt }) => {
+            calls++;
+            assert.equal(args[0], 'exec');
+            assert.ok(args.includes('--json'));
+            assert.ok(args.includes('workspace-write'));
+            assert.ok(!args.includes('--dangerously-bypass-approvals-and-sandbox'));
+            assert.ok(prompt.includes('BUILT-IN TOOL'));
+            assert.ok(prompt.includes(job.spec.brief));
+            await cliOutput(directory);
+            return { code: 0, timedOut: false };
+        }
+    };
+    const result = await runCodex(root, job.id, options);
+    assert.equal(result.provenance.provider, 'codex-cli');
+    assert.equal(result.provenance.model, null);
+    assert.equal(result.provenance.usage.input_tokens, 123);
+    await assert.rejects(runCodex(root, job.id, options), /尚未提交/);
+    assert.equal(calls, 1);
+});
+
+test('Codex adapter: login failure does not consume a job, uncertain runs are never resubmitted', async (t) => {
+    const root = await fixture(t);
+    const job = await prepare(root, 'move.1.art');
+    await assert.rejects(runCodex(root, job.id, { status: async () => ({ authenticated: false }) }), /ChatGPT 登录/);
+    assert.equal((await readJob(root, job.id)).status, 'prepared');
+    let calls = 0;
+    const options = { status: cliStatus, execute: async () => { calls++; throw new Error('process disconnected'); } };
+    await assert.rejects(runCodex(root, job.id, options), /disconnected/);
+    assert.equal((await readJob(root, job.id)).status, 'unknown');
+    await assert.rejects(runCodex(root, job.id, options), /尚未提交/);
+    await cliOutput(jobDirectory(root, job.id));
+    assert.equal((await collectCodex(root, job.id)).status, 'candidate');
+    assert.equal(calls, 1);
+});
+
+test('Codex adapter: output outside the contracted task path is rejected', async (t) => {
+    const root = await fixture(t);
+    const job = await prepare(root, 'move.1.art');
+    await assert.rejects(runCodex(root, job.id, {
+        status: cliStatus,
+        execute: async ({ directory }) => {
+            await cliOutput(directory, { output: path.join(root, 'unrelated.png') });
+            return { code: 0 };
+        }
+    }), /文件路径/);
+    assert.equal((await readJob(root, job.id)).status, 'unknown');
+});
+
+test('Codex edits: reference order, mask attachment and protected pixels survive collection', async (t) => {
+    const root = await fixture(t);
+    const parent = await approved(t, root);
+    const maskFile = path.join(root, 'mask.png');
+    await writeFile(maskFile, await picture());
+    const job = await prepare(root, 'move.1.art', { stage: 'production', styleReference: 'master', edit: parent.id, mask: maskFile });
+    const result = await runCodex(root, job.id, {
+        status: cliStatus,
+        execute: async ({ directory, args }) => {
+            const images = args.flatMap((arg, index) => arg === '--image' ? [args[index + 1]] : []);
+            assert.deepEqual(images.map((file) => path.basename(file)), ['reference-0.png', 'reference-1.png', 'mask.png']);
+            assert.equal(digest(await readFile(images[0])), parent.sha256);
+            await cliOutput(directory, { bytes: await picture('#FF0000') });
+            return { code: 0 };
+        }
+    });
+    assert.equal(result.sha256, parent.sha256);
+});
+
+test('Codex batches: enforce cap before work, skip existing outputs and stop on first failure', async (t) => {
+    const root = await fixture(t);
+    const first = await prepare(root, 'move.1.art');
+    const second = await prepare(root, 'move.2.art');
+    let calls = 0;
+    const run = async () => { calls++; throw new Error('stop'); };
+    await assert.rejects(runBatch(root, [first.id, second.id], 1, { run }), /上限/);
+    assert.equal(calls, 0);
+    await assert.rejects(runBatch(root, [first.id, second.id], 2, { run }), /stop/);
+    assert.equal(calls, 1);
+    await importCandidate(root, first.id, await picture());
+    await runBatch(root, [first.id], 1, { run });
+    assert.equal(calls, 1);
+});
+
+test('Codex process: UTF-8 prompt travels on stdin and output streams finish before return', async (t) => {
+    const root = await fixture(t);
+    const script = path.join(root, 'fake-cli.mjs');
+    await writeFile(script, "let input='';process.stdin.setEncoding('utf8');for await(const part of process.stdin)input+=part;process.stdout.write(JSON.stringify({input}));process.stderr.write('diagnostic');", 'utf8');
+    const prompt = '彩铅图；literal $() `quotes` " & | < >';
+    const result = await executeCodex({ cli: { command: process.execPath, prefix: [script] }, directory: root, args: [], prompt, timeoutMs: 5000 });
+    assert.equal(result.code, 0);
+    assert.equal(JSON.parse(await readFile(path.join(root, 'cli-events.jsonl'), 'utf8')).input, prompt);
+    assert.equal(await readFile(path.join(root, 'cli-stderr.log'), 'utf8'), 'diagnostic');
+});

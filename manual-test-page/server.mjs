@@ -4,13 +4,42 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
-import { createConfigToolMiddleware } from '../src/nodeMiddleware.mjs';
+import { createDevToolsMiddleware } from '../src/node.mjs';
+import { field, step } from '../src/design/index.mjs';
 
 const pageRoot = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(pageRoot, '..');
 const configRoot = path.join(pageRoot, 'config');
 const preferredPort = Number(process.env.PORT ?? 4173);
-const middleware = createConfigToolMiddleware({ configRoot });
+
+const middleware = createDevToolsMiddleware({
+    root: pageRoot,
+    stylePath: '/style.css',
+    config: {
+        configRoot
+    },
+    design: {
+        books: {
+            notes: {
+                label: '设计笔记',
+                libraryTitle: '笔记目录',
+                rootKind: 'note'
+            }
+        },
+        templates: {
+            note: {
+                label: '设计笔记',
+                group: 'notes',
+                steps: [
+                    step('main', '记录内容', '填写名称与说明。', [
+                        field('name', '名称', '条目标题', 'text'),
+                        field('summary', '说明', '详细描述')
+                    ])
+                ]
+            }
+        }
+    }
+});
 
 const server = createServer(async (request, response) => {
     let forwarded = false;
@@ -33,7 +62,7 @@ const server = createServer(async (request, response) => {
 });
 
 const port = await listenWithFallback(server, preferredPort);
-console.log(`Config tool test page: http://localhost:${port}/`);
+console.log(`Game dev tool test page: http://localhost:${port}/dev`);
 
 async function servePageRequest(request, response) {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -42,7 +71,7 @@ async function servePageRequest(request, response) {
     }
 
     const url = new URL(request.url ?? '/', 'http://localhost');
-    if (url.pathname === '/' || url.pathname === '/index.html') {
+    if (url.pathname === '/' || url.pathname === '/index.html' || url.pathname === '/dev' || url.pathname === '/dev/config' || url.pathname === '/dev/custom') {
         await sendFile(response, pageRoot, 'index.html');
         return;
     }
@@ -50,8 +79,17 @@ async function servePageRequest(request, response) {
         await sendFile(response, projectRoot, 'style.css');
         return;
     }
+    if (url.pathname === '/src/index.js') {
+        await sendTsModule(response, 'index.ts', (code) =>
+            code.replaceAll("'./ConfigTool'", "'./ConfigTool.js'").replaceAll("'./DevMenu'", "'./DevMenu.js'"));
+        return;
+    }
     if (url.pathname === '/src/ConfigTool.js') {
-        await sendConfigToolModule(response);
+        await sendTsModule(response, 'ConfigTool.ts');
+        return;
+    }
+    if (url.pathname === '/src/DevMenu.js') {
+        await sendTsModule(response, 'DevMenu.ts', (code) => code.replaceAll("'./ConfigTool'", "'./ConfigTool.js'"));
         return;
     }
     if (url.pathname.startsWith('/config/')) {
@@ -67,8 +105,8 @@ async function servePageRequest(request, response) {
     sendText(response, 404, 'Not found.');
 }
 
-async function sendConfigToolModule(response) {
-    const source = await readFile(path.join(projectRoot, 'src', 'ConfigTool.ts'), 'utf8');
+async function sendTsModule(response, filename, transform = (code) => code) {
+    const source = transform(await readFile(path.join(projectRoot, 'src', filename), 'utf8'));
     const result = ts.transpileModule(source, {
         compilerOptions: {
             module: ts.ModuleKind.ES2020,
@@ -112,21 +150,11 @@ function resolveInside(root, relativePath) {
 
 function mimeType(filePath) {
     const extension = path.extname(filePath).toLowerCase();
-    if (extension === '.html') {
-        return 'text/html; charset=utf-8';
-    }
-    if (extension === '.json') {
-        return 'application/json; charset=utf-8';
-    }
-    if (extension === '.csv') {
-        return 'text/csv; charset=utf-8';
-    }
-    if (extension === '.js') {
-        return 'text/javascript; charset=utf-8';
-    }
-    if (extension === '.css') {
-        return 'text/css; charset=utf-8';
-    }
+    if (extension === '.html') return 'text/html; charset=utf-8';
+    if (extension === '.json') return 'application/json; charset=utf-8';
+    if (extension === '.csv') return 'text/csv; charset=utf-8';
+    if (extension === '.js') return 'text/javascript; charset=utf-8';
+    if (extension === '.css') return 'text/css; charset=utf-8';
     return 'application/octet-stream';
 }
 
@@ -137,9 +165,7 @@ async function listenWithFallback(server, startPort) {
             await listen(server, port);
             return port;
         } catch (error) {
-            if (error?.code !== 'EADDRINUSE') {
-                throw error;
-            }
+            if (error?.code !== 'EADDRINUSE') throw error;
         }
     }
     throw new Error(`No available port from ${startPort} to ${startPort + 19}.`);

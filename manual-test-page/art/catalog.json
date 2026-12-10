@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "profiles": {
+    "item": {
+      "style": "items",
+      "canvas": [128, 128],
+      "exports": [32, 64],
+      "background": "transparent",
+      "prompt": "Clean stylized icon"
+    }
+  },
+  "assets": [
+    {
+      "id": "item.sample",
+      "name": "Sample Icon",
+      "profile": "item",
+      "route": "svg",
+      "source": "DESIGN.md",
+      "heading": "Sample Design System",
+      "brief": "A simple geometric sample badge."
+    }
+  ]
+}

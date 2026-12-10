@@ -4,20 +4,52 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="stylesheet" href="/style.css">
-    <title>Config Tool Test Page</title>
+    <title>Game Dev Tool Test Page</title>
 </head>
 <body>
-    <div id="config-tool"></div>
+    <div id="app"></div>
     <script type="module">
-        import { newConfigTool } from '/src/ConfigTool.js';
+        import {
+            createDevTools,
+            createConfigToolEntry,
+            createDesignWorkbookEntry,
+            createAssetWorkbenchEntry
+        } from '/src/index.js';
 
-        const container = document.getElementById('config-tool');
-        const handle = newConfigTool({
-            container,
-            path: '/config'
+        const container = document.getElementById('app');
+        const devTools = createDevTools({
+            basePath: '/dev',
+            title: 'Game Dev Tool · 演示菜单',
+            summary: '内置工具与外部注入工具示例',
+            tools: [
+                createConfigToolEntry({ codegen: true }),
+                createDesignWorkbookEntry(),
+                createAssetWorkbenchEntry(),
+                {
+                    id: 'custom-simulator',
+                    label: '自定义工具示例',
+                    path: '/dev/custom',
+                    description: '演示宿主项目通过 register() 注入自定义工具',
+                    mount({ container: target, menuPath }) {
+                        const main = document.createElement('main');
+                        main.className = 'dev-menu';
+                        main.innerHTML = `
+                            <header class="dev-menu__header">
+                                <h1 class="dev-menu__title">自定义工具示例</h1>
+                                <p class="dev-menu__summary">这里可以挂载战斗模拟器或任意宿主工具。</p>
+                            </header>
+                            <nav class="dev-menu__actions">
+                                <a class="route-link" href="${menuPath}">返回开发工具</a>
+                            </nav>
+                        `;
+                        target.replaceChildren(main);
+                    }
+                }
+            ]
         });
 
-        await handle.load();
+        const path = window.location.pathname === '/' ? '/dev' : window.location.pathname;
+        await devTools.mount(container, path);
     </script>
 </body>
 </html>
