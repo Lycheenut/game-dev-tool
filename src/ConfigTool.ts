@@ -301,25 +301,39 @@ class ConfigTool {
     private activeKind: ResourceKind = 'table';
     private writable = false;
     private loading = true;
-    private status = '正在加载配置。';
+    private status = '加载中…';
+    private sidebarSearch = '';
+    private subListFilter = '';
+    private showOverview = false;
+    private readonly onKeydown = (event: KeyboardEvent): void => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+            event.preventDefault();
+            if (!this.loading && this.writable) {
+                void this.saveActiveSelection();
+            }
+        }
+    };
 
     constructor(
         private readonly container: HTMLElement,
         private readonly repository: ConfigRepository,
         private readonly codegenEnabled: boolean
     ) {
+        if (typeof window !== 'undefined') {
+            window.addEventListener('keydown', this.onKeydown);
+        }
         this.render();
     }
 
     async load(): Promise<void> {
         this.loading = true;
-        this.status = '正在加载配置。';
+        this.status = '加载中…';
         this.render();
 
         try {
             const payload = await this.repository.load();
             this.applyPayload(payload);
-            this.status = payload.writable ? '已连接开发保存接口。' : '只读模式。';
+            this.status = payload.writable ? '就绪' : '只读模式';
         } catch (error) {
             this.writable = false;
             this.status = `加载失败：${errorMessage(error)}`;
@@ -463,30 +477,35 @@ class ConfigTool {
     }
 
     private createView(): HTMLElement {
-        const shell = element('main', 'config-tool');
+        const shell = element('main', 'config-tool app-shell');
         shell.append(this.createHeader(), this.createBody());
         return shell;
     }
 
     private createHeader(): HTMLElement {
-        const header = element('header', 'config-tool__header');
-        const titleBlock = element('div', 'config-tool__title-block');
-        titleBlock.append(
-            element('h1', 'config-tool__title', '配置工具'),
-            element('p', 'config-tool__summary', this.status)
+        const header = element('header', 'app-topbar config-tool__header');
+        const left = element('div', 'app-topbar__left');
+        const backLink = link('← 开发菜单', '/dev');
+        backLink.className = 'topbar-back';
+        const dirty = this.hasUnsavedChanges();
+        const statusPill = element(
+            'span',
+            `status-pill${dirty ? ' status-pill--dirty' : ''}`,
+            dirty ? `${this.status} · 有未保存修改` : this.status
         );
+        statusPill.setAttribute('role', 'status');
+        left.append(backLink, element('h1', 'app-topbar__title', '配置工具'), statusPill);
 
-        const actions = element('div', 'config-tool__actions');
-        const reloadButton = button('重新加载', 'button button--secondary button--header', () => void this.load());
+        const actions = element('div', 'app-topbar__right config-tool__actions');
+        const reloadButton = button('重新加载', 'button button--ghost button--sm', () => void this.load());
         reloadButton.disabled = this.loading;
         actions.append(reloadButton);
         if (this.codegenEnabled) {
-            const codegenButton = button('生成代码', 'button button--secondary button--header', () => void this.generateCode());
+            const codegenButton = button('生成代码', 'button button--primary button--sm', () => void this.generateCode());
             codegenButton.disabled = this.loading || !this.writable;
             actions.append(codegenButton);
         }
-        actions.append(link('开发菜单', '/dev'));
-        header.append(titleBlock, actions);
+        header.append(left, actions);
         return header;
     }
 
@@ -494,15 +513,22 @@ class ConfigTool {
         const body = element('section', 'config-tool__body');
         const content = element('div', 'config-tool__content');
         content.append(this.createSidebar(), this.createWorkspace());
-        body.append(this.createSectionTabs(), content);
+        body.append(content);
         return body;
     }
 
     private createSectionTabs(): HTMLElement {
-        const tabs = element('nav', 'config-section-tabs');
+        const tabs = element('nav', 'segmented-tabs config-section-tabs');
+        tabs.setAttribute('aria-label', '配置分类');
         this.sectionDefinitions().forEach((section) => {
-            const tab = button(section.title, this.activeKind === section.kind ? 'config-section-tab config-section-tab--active' : 'config-section-tab', () => {
+            const tab = element('button', 'segmented-tabs__item') as HTMLButtonElement;
+            tab.type = 'button';
+            tab.setAttribute('aria-pressed', String(this.activeKind === section.kind));
+            tab.append(element('span', '', section.shortTitle), element('span', 'count-pill', String(section.items.length)));
+            tab.addEventListener('click', () => {
                 this.activeKind = section.kind;
+                this.sidebarSearch = '';
+                this.subListFilter = '';
                 this.selectFirstItemInKind(section.kind);
                 this.render();
             });
@@ -521,29 +547,40 @@ class ConfigTool {
     private sectionDefinitions(): Array<{
         kind: ResourceKind;
         title: string;
+        shortTitle: string;
         actionText: string;
         action: () => void;
         items: Array<CsvTableState | ConstantState | StructureState | EnumState>;
     }> {
         return [
-            { kind: 'table', title: 'CSV 表格', actionText: '新建', action: () => this.addTable(), items: this.tables },
-            { kind: 'constant', title: '常量 JSON', actionText: '新建', action: () => this.addConstant(), items: this.constants },
-            { kind: 'structure', title: '自定义结构', actionText: '新建', action: () => this.addStructure(), items: this.structures },
-            { kind: 'enum', title: '自定义枚举', actionText: '新建', action: () => this.addEnum(), items: this.enums }
+            { kind: 'table', title: 'CSV 表格', shortTitle: '表格', actionText: '＋ 新建', action: () => this.addTable(), items: this.tables },
+            { kind: 'constant', title: '常量 JSON', shortTitle: '常量', actionText: '＋ 新建', action: () => this.addConstant(), items: this.constants },
+            { kind: 'structure', title: '自定义结构', shortTitle: '结构', actionText: '＋ 新建', action: () => this.addStructure(), items: this.structures },
+            { kind: 'enum', title: '自定义枚举', shortTitle: '枚举', actionText: '＋ 新建', action: () => this.addEnum(), items: this.enums }
         ];
     }
 
     private createSidebarSection(
         title: string,
-        actionText: string,
+        _actionText: string,
         action: () => void,
         items: Array<CsvTableState | ConstantState | StructureState | EnumState>,
         kind: Selection['kind']
     ): HTMLElement {
         const section = element('section', 'config-nav');
-        const header = element('div', 'config-nav__header');
-        header.append(element('h2', 'config-nav__title', title), button(actionText, 'button button--ghost config-nav__add', action));
+        const top = element('div', 'config-nav__top');
+        const searchRow = element('div', 'rail-search-row');
+        const searchInput = element('input', 'setup-field__input') as HTMLInputElement;
+        searchInput.type = 'search';
+        searchInput.placeholder = `搜索${title}…`;
+        searchInput.setAttribute('aria-label', `搜索${title}`);
+        searchInput.value = this.sidebarSearch;
+        const addButton = button('＋ 新建', 'button button--primary button--sm config-nav__add', action);
+        searchRow.append(searchInput, addButton);
+        top.append(this.createSectionTabs(), searchRow);
+
         const list = this.keepScroll(element('div', 'config-nav__list'), `section:${kind}`);
+        const query = this.sidebarSearch.trim().toLowerCase();
 
         if (items.length === 0) {
             list.append(element('div', 'config-nav__empty', '暂无配置。'));
@@ -551,21 +588,43 @@ class ConfigTool {
 
         items.forEach((item) => {
             const active = this.selected?.kind === kind && this.selected.id === item.id;
+            const dirty = this.isItemDirty(item);
+            const itemTitle = navItemTitle(item);
+            const itemMeta = navItemMeta(item);
             const itemButton = element('button', active ? 'config-nav__item config-nav__item--active' : 'config-nav__item') as HTMLButtonElement;
             itemButton.type = 'button';
+            itemButton.dataset.filterText = `${itemTitle} ${itemMeta}`.toLowerCase();
+            itemButton.hidden = Boolean(query && !itemButton.dataset.filterText.includes(query));
             itemButton.addEventListener('click', () => {
                 this.activeKind = kind;
                 this.selected = { kind, id: item.id };
+                this.subListFilter = '';
                 this.render();
             });
+            const headRow = element('span', 'config-nav__head');
+            headRow.append(element('span', 'config-nav__key', itemTitle));
+            if (dirty) {
+                const dot = element('span', 'dirty-dot');
+                dot.title = '有未保存修改';
+                headRow.append(dot);
+            }
             itemButton.append(
-                element('span', 'config-nav__key', navItemTitle(item)),
-                element('span', 'config-nav__path', navItemMeta(item))
+                headRow,
+                element('span', 'config-nav__path', itemMeta)
             );
             list.append(itemButton);
         });
 
-        section.append(header, list);
+        searchInput.addEventListener('input', () => {
+            this.sidebarSearch = searchInput.value;
+            const nextQuery = this.sidebarSearch.trim().toLowerCase();
+            list.querySelectorAll<HTMLElement>('.config-nav__item').forEach((node) => {
+                const text = node.dataset.filterText ?? '';
+                node.hidden = Boolean(nextQuery && !text.includes(nextQuery));
+            });
+        });
+
+        section.append(top, list);
         return section;
     }
 
@@ -598,7 +657,6 @@ class ConfigTool {
     private createTableEditor(table: CsvTableState): HTMLElement {
         const workspace = element('section', 'config-workspace');
         workspace.append(this.createTableHeader(table));
-        workspace.append(this.createTableTabs(table));
 
         if (table.activeTab === 'schema') {
             workspace.append(this.createFieldEditor(table));
@@ -609,7 +667,7 @@ class ConfigTool {
     }
 
     private createTableTabs(table: CsvTableState): HTMLElement {
-        const tabs = element('div', 'config-tabs');
+        const tabs = element('div', 'segmented-tabs config-tabs');
         tabs.append(
             this.createTableTabButton(table, 'schema', '结构定义'),
             this.createTableTabButton(table, 'data', '数据编辑')
@@ -618,8 +676,13 @@ class ConfigTool {
     }
 
     private createTableTabButton(table: CsvTableState, tab: TableTab, text: string): HTMLButtonElement {
-        const tabButton = button(text, table.activeTab === tab ? 'config-tab config-tab--active' : 'config-tab', () => {
+        const tabButton = element('button', 'segmented-tabs__item') as HTMLButtonElement;
+        tabButton.type = 'button';
+        tabButton.textContent = text;
+        tabButton.setAttribute('aria-pressed', String(table.activeTab === tab));
+        tabButton.addEventListener('click', () => {
             table.activeTab = tab;
+            this.subListFilter = '';
             if (tab === 'schema' && table.selectedFieldIndex !== undefined && !table.fields[table.selectedFieldIndex]) {
                 table.selectedFieldIndex = undefined;
             }
@@ -666,8 +729,16 @@ class ConfigTool {
         return this.createDefinitionHeader(
             '\u7ed3\u6784\u5316\u6570\u636e\u8868',
             [moduleField],
-            () => void this.save('\u8868\u5b9a\u4e49\u5df2\u4fdd\u5b58\u3002', { kind: 'table', table }),
-            () => void this.deleteTable(table)
+            () => {
+                if (table.activeTab === 'data' && !this.hasUnsavedTableDefinition(table) && table.savedModuleKey) {
+                    void this.saveTableRows(table);
+                } else {
+                    void this.save('\u8868\u5b9a\u4e49\u5df2\u4fdd\u5b58\u3002', { kind: 'table', table });
+                }
+            },
+            () => void this.deleteTable(table),
+            this.isItemDirty(table),
+            this.createTableTabs(table)
         );
     }
 
@@ -683,7 +754,8 @@ class ConfigTool {
             '\u5e38\u91cf\u8868',
             [moduleField, descriptionField],
             () => void this.save('JSON \u5b9a\u4e49\u5df2\u4fdd\u5b58\u3002', { kind: 'constant', constant }),
-            () => void this.deleteConstant(constant)
+            () => void this.deleteConstant(constant),
+            this.isItemDirty(constant)
         );
     }
 
@@ -698,7 +770,8 @@ class ConfigTool {
             '\u81ea\u5b9a\u4e49\u7ed3\u6784',
             [keyField, descriptionField],
             () => void this.save('\u7ed3\u6784\u5b9a\u4e49\u5df2\u4fdd\u5b58\u3002', { kind: 'structure', structure }),
-            () => void this.deleteStructure(structure)
+            () => void this.deleteStructure(structure),
+            this.isItemDirty(structure)
         );
     }
 
@@ -713,11 +786,19 @@ class ConfigTool {
             '\u81ea\u5b9a\u4e49\u679a\u4e3e',
             [keyField, descriptionField],
             () => void this.save('\u679a\u4e3e\u5b9a\u4e49\u5df2\u4fdd\u5b58\u3002', { kind: 'enum', enumSchema }),
-            () => void this.deleteEnum(enumSchema)
+            () => void this.deleteEnum(enumSchema),
+            this.isItemDirty(enumSchema)
         );
     }
 
-    private createDefinitionHeader(title: string, fields: HTMLElement[], onSave: () => void, onDelete: () => void): HTMLElement {
+    private createDefinitionHeader(
+        title: string,
+        fields: HTMLElement[],
+        onSave: () => void,
+        onDelete: () => void,
+        dirty = false,
+        extraCenter?: HTMLElement
+    ): HTMLElement {
         const header = element('div', 'config-editor__header config-editor__header--definition');
         const titleBlock = element('div', 'config-editor__title-block');
         const fieldGroup = element('div', 'config-editor__fields');
@@ -728,9 +809,13 @@ class ConfigTool {
         titleBlock.append(element('h2', 'config-editor__title', title), fieldGroup);
 
         const actions = element('div', 'config-editor__actions');
+        if (extraCenter) {
+            actions.append(extraCenter);
+        }
+        const saveButton = button(dirty ? '保存 *' : '保存', 'button button--primary button--sm', onSave);
         actions.append(
-            button('\u4fdd\u5b58', 'button button--primary button--header', onSave),
-            button('\u5220\u9664', 'button button--ghost config-editor__delete', onDelete)
+            saveButton,
+            button('\u5220\u9664', 'button button--danger button--sm config-editor__delete', onDelete)
         );
         header.append(titleBlock, actions);
         return header;
@@ -768,30 +853,32 @@ class ConfigTool {
 
     private createFieldEditor(table: CsvTableState): HTMLElement {
         this.ensureTableFieldSelection(table);
-        const panel = element('section', 'config-panel config-panel--data');
-        const header = element('div', 'config-panel__header');
-        header.append(element('h3', 'config-panel__title', `字段 · ${table.fields.length}`));
-        panel.append(header);
+        const panel = element('section', `config-panel config-panel--data${this.showOverview ? ' config-panel--with-overview' : ''}`);
+        const listSidebar = this.createFieldList(table);
+        panel.append(this.createDataPanelHeader(`字段 · ${table.fields.length}`, listSidebar, '筛选字段…'));
 
         const editor = this.keepScroll(element('div', 'config-data-editor'), `table:${table.id}:schema:editor`);
-        editor.append(
-            this.createFieldList(table),
-            this.createFieldWorkspace(table),
-            this.createOverviewColumn('完整结构', this.createReadonlyFieldsTable(table))
-        );
+        editor.append(listSidebar, this.createFieldWorkspace(table));
         panel.append(editor);
+        if (this.showOverview) {
+            panel.append(this.createOverviewColumn('完整结构', this.createReadonlyFieldsTable(table)));
+        }
         return panel;
     }
 
     private createFieldList(table: CsvTableState): HTMLElement {
         const sidebar = element('aside', 'config-row-nav');
         const list = this.keepScroll(element('div', 'config-row-nav__list'), `table:${table.id}:fields:list`);
+        const query = this.subListFilter.trim().toLowerCase();
         table.fields.forEach((field, fieldIndex) => {
             const item = element('div', 'config-row-nav__item');
             const dirty = this.isTableFieldDirty(table, fieldIndex);
+            const labelText = fieldLabel(field, fieldIndex);
+            item.dataset.filterText = `${labelText} ${field.description}`.toLowerCase();
+            item.hidden = Boolean(query && !item.dataset.filterText.includes(query));
             const fieldButton = element('button', navSelectClass(table.selectedFieldIndex === fieldIndex, dirty)) as HTMLButtonElement;
             fieldButton.type = 'button';
-            fieldButton.textContent = fieldLabel(field, fieldIndex);
+            fieldButton.textContent = labelText;
             fieldButton.title = dirty ? '未保存修改' : '';
             fieldButton.addEventListener('click', () => {
                 table.selectedFieldIndex = fieldIndex;
@@ -800,9 +887,9 @@ class ConfigTool {
             item.append(fieldButton);
             if (!isRequiredField(field.key)) {
                 item.append(this.createRowNavActions([
-                    this.createMoveButton('上移', !this.canMoveField(table, fieldIndex, -1), () => this.moveField(table, fieldIndex, -1)),
-                    this.createMoveButton('下移', !this.canMoveField(table, fieldIndex, 1), () => this.moveField(table, fieldIndex, 1)),
-                    button('删除', 'button button--ghost config-row-nav__delete', () => void this.removeField(table, field))
+                    this.createMoveButton('↑', !this.canMoveField(table, fieldIndex, -1), () => this.moveField(table, fieldIndex, -1)),
+                    this.createMoveButton('↓', !this.canMoveField(table, fieldIndex, 1), () => this.moveField(table, fieldIndex, 1)),
+                    button('×', 'button button--ghost config-row-nav__delete', () => void this.removeField(table, field))
                 ]));
             }
             list.append(item);
@@ -810,8 +897,7 @@ class ConfigTool {
 
         sidebar.append(
             this.createRowNavToolbar([
-                button('新增', 'button button--secondary config-row-nav__add', () => this.addField(table)),
-                button('保存', 'button button--primary config-row-nav__save', () => void this.save('字段定义已保存。', { kind: 'table', table }))
+                button('＋ 新增字段', 'button button--secondary button--sm config-row-nav__add', () => this.addField(table))
             ]),
             list
         );
@@ -847,7 +933,13 @@ class ConfigTool {
             tbody.append(emptyRow);
         }
         table.savedFields.forEach((field, fieldIndex) => {
-            const row = element('tr');
+            const row = element('tr', table.selectedFieldIndex === fieldIndex ? 'config-data-table__row--active' : '');
+            if (fieldIndex < table.fields.length) {
+                row.addEventListener('click', () => {
+                    table.selectedFieldIndex = fieldIndex;
+                    this.render();
+                });
+            }
             row.append(
                 element('td', 'config-data-table__index', String(fieldIndex + 1)),
                 element('td', '', field.key),
@@ -897,50 +989,51 @@ class ConfigTool {
 
     private createStructureFieldEditor(structure: StructureState): HTMLElement {
         this.ensureStructureFieldSelection(structure);
-        const panel = element('section', 'config-panel config-panel--data');
-        const header = element('div', 'config-panel__header');
-        header.append(element('h3', 'config-panel__title', `结构字段 · ${structure.fields.length}`));
-        panel.append(header);
+        const panel = element('section', `config-panel config-panel--data${this.showOverview ? ' config-panel--with-overview' : ''}`);
+        const listSidebar = this.createStructureFieldList(structure);
+        panel.append(this.createDataPanelHeader(`结构字段 · ${structure.fields.length}`, listSidebar, '筛选字段…'));
 
         const editor = this.keepScroll(element('div', 'config-data-editor'), `structure:${structure.id}:editor`);
-        editor.append(
-            this.createStructureFieldList(structure),
-            this.createStructureFieldWorkspace(structure),
-            this.createOverviewColumn('完整结构', this.createReadonlyStructureFieldsTable(structure))
-        );
+        editor.append(listSidebar, this.createStructureFieldWorkspace(structure));
         panel.append(editor);
+        if (this.showOverview) {
+            panel.append(this.createOverviewColumn('完整结构', this.createReadonlyStructureFieldsTable(structure)));
+        }
         return panel;
     }
 
     private createStructureFieldList(structure: StructureState): HTMLElement {
         const sidebar = element('aside', 'config-row-nav');
         const list = this.keepScroll(element('div', 'config-row-nav__list'), `structure:${structure.id}:fields:list`);
+        const query = this.subListFilter.trim().toLowerCase();
         if (structure.fields.length === 0) {
             list.append(element('div', 'config-row-nav__empty', '暂无结构字段。'));
         }
         structure.fields.forEach((field, fieldIndex) => {
             const item = element('div', 'config-row-nav__item');
             const dirty = this.isStructureFieldDirty(structure, fieldIndex);
+            const labelText = structureFieldLabel(field, fieldIndex);
+            item.dataset.filterText = `${labelText} ${field.description}`.toLowerCase();
+            item.hidden = Boolean(query && !item.dataset.filterText.includes(query));
             const fieldButton = element('button', navSelectClass(structure.selectedFieldIndex === fieldIndex, dirty)) as HTMLButtonElement;
             fieldButton.type = 'button';
-            fieldButton.textContent = structureFieldLabel(field, fieldIndex);
+            fieldButton.textContent = labelText;
             fieldButton.title = dirty ? '未保存修改' : '';
             fieldButton.addEventListener('click', () => {
                 structure.selectedFieldIndex = fieldIndex;
                 this.render();
             });
             item.append(fieldButton, this.createRowNavActions([
-                this.createMoveButton('上移', fieldIndex === 0, () => this.moveStructureField(structure, fieldIndex, -1)),
-                this.createMoveButton('下移', fieldIndex === structure.fields.length - 1, () => this.moveStructureField(structure, fieldIndex, 1)),
-                button('删除', 'button button--ghost config-row-nav__delete', () => void this.removeStructureField(structure, field))
+                this.createMoveButton('↑', fieldIndex === 0, () => this.moveStructureField(structure, fieldIndex, -1)),
+                this.createMoveButton('↓', fieldIndex === structure.fields.length - 1, () => this.moveStructureField(structure, fieldIndex, 1)),
+                button('×', 'button button--ghost config-row-nav__delete', () => void this.removeStructureField(structure, field))
             ]));
             list.append(item);
         });
 
         sidebar.append(
             this.createRowNavToolbar([
-                button('新增', 'button button--secondary config-row-nav__add', () => this.addStructureField(structure)),
-                button('保存', 'button button--primary config-row-nav__save', () => void this.save('结构字段已保存。', { kind: 'structure', structure }))
+                button('＋ 新增字段', 'button button--secondary button--sm config-row-nav__add', () => this.addStructureField(structure))
             ]),
             list
         );
@@ -976,7 +1069,13 @@ class ConfigTool {
             tbody.append(emptyRow);
         }
         structure.savedFields.forEach((field, fieldIndex) => {
-            const row = element('tr');
+            const row = element('tr', structure.selectedFieldIndex === fieldIndex ? 'config-data-table__row--active' : '');
+            if (fieldIndex < structure.fields.length) {
+                row.addEventListener('click', () => {
+                    structure.selectedFieldIndex = fieldIndex;
+                    this.render();
+                });
+            }
             row.append(
                 element('td', 'config-data-table__index', String(fieldIndex + 1)),
                 element('td', '', field.key),
@@ -1019,48 +1118,49 @@ class ConfigTool {
     private createEnumValueEditor(enumSchema: EnumState): HTMLElement {
         this.sortEnumStateValues(enumSchema);
         this.ensureEnumValueSelection(enumSchema);
-        const panel = element('section', 'config-panel config-panel--data');
-        const header = element('div', 'config-panel__header');
-        header.append(element('h3', 'config-panel__title', `枚举值 · ${enumSchema.values.length}`));
-        panel.append(header);
+        const panel = element('section', `config-panel config-panel--data${this.showOverview ? ' config-panel--with-overview' : ''}`);
+        const listSidebar = this.createEnumValueList(enumSchema);
+        panel.append(this.createDataPanelHeader(`枚举值 · ${enumSchema.values.length}`, listSidebar, '筛选枚举值…'));
 
         const editor = this.keepScroll(element('div', 'config-data-editor'), `enum:${enumSchema.id}:editor`);
-        editor.append(
-            this.createEnumValueList(enumSchema),
-            this.createEnumValueWorkspace(enumSchema),
-            this.createOverviewColumn('完整枚举', this.createReadonlyEnumValuesTable(enumSchema))
-        );
+        editor.append(listSidebar, this.createEnumValueWorkspace(enumSchema));
         panel.append(editor);
+        if (this.showOverview) {
+            panel.append(this.createOverviewColumn('完整枚举', this.createReadonlyEnumValuesTable(enumSchema)));
+        }
         return panel;
     }
 
     private createEnumValueList(enumSchema: EnumState): HTMLElement {
         const sidebar = element('aside', 'config-row-nav');
         const list = this.keepScroll(element('div', 'config-row-nav__list'), `enum:${enumSchema.id}:values:list`);
+        const query = this.subListFilter.trim().toLowerCase();
         if (enumSchema.values.length === 0) {
             list.append(element('div', 'config-row-nav__empty', '暂无枚举值。'));
         }
         enumSchema.values.forEach((enumValue, valueIndex) => {
             const item = element('div', 'config-row-nav__item');
             const dirty = this.isEnumValueDirty(enumSchema, valueIndex);
+            const labelText = enumValueLabel(enumValue, valueIndex);
+            item.dataset.filterText = `${labelText} ${enumValue.description}`.toLowerCase();
+            item.hidden = Boolean(query && !item.dataset.filterText.includes(query));
             const valueButton = element('button', navSelectClass(enumSchema.selectedValueIndex === valueIndex, dirty)) as HTMLButtonElement;
             valueButton.type = 'button';
-            valueButton.textContent = enumValueLabel(enumValue, valueIndex);
+            valueButton.textContent = labelText;
             valueButton.title = dirty ? '未保存修改' : '';
             valueButton.addEventListener('click', () => {
                 enumSchema.selectedValueIndex = valueIndex;
                 this.render();
             });
             item.append(valueButton, this.createRowNavActions([
-                button('删除', 'button button--ghost config-row-nav__delete', () => void this.removeEnumValue(enumSchema, enumValue))
+                button('×', 'button button--ghost config-row-nav__delete', () => void this.removeEnumValue(enumSchema, enumValue))
             ]));
             list.append(item);
         });
 
         sidebar.append(
             this.createRowNavToolbar([
-                button('新增', 'button button--secondary config-row-nav__add', () => this.addEnumValue(enumSchema)),
-                button('保存', 'button button--primary config-row-nav__save', () => void this.save('枚举值已保存。', { kind: 'enum', enumSchema }))
+                button('＋ 新增枚举值', 'button button--secondary button--sm config-row-nav__add', () => this.addEnumValue(enumSchema))
             ]),
             list
         );
@@ -1096,7 +1196,13 @@ class ConfigTool {
             tbody.append(emptyRow);
         }
         enumSchema.savedValues.forEach((enumValue, valueIndex) => {
-            const row = element('tr');
+            const row = element('tr', enumSchema.selectedValueIndex === valueIndex ? 'config-data-table__row--active' : '');
+            if (valueIndex < enumSchema.values.length) {
+                row.addEventListener('click', () => {
+                    enumSchema.selectedValueIndex = valueIndex;
+                    this.render();
+                });
+            }
             row.append(
                 element('td', 'config-data-table__index', String(valueIndex + 1)),
                 element('td', '', enumValue.key),
@@ -1136,6 +1242,32 @@ class ConfigTool {
         }
         fieldWrapper.append(control);
         return fieldWrapper;
+    }
+
+    private createDataPanelHeader(title: string, listSidebar: HTMLElement, filterPlaceholder: string): HTMLElement {
+        const header = element('div', 'config-panel__header');
+        const actions = element('div', 'config-panel__actions');
+        const filterInput = element('input', 'setup-field__input config-panel__filter') as HTMLInputElement;
+        filterInput.type = 'search';
+        filterInput.placeholder = filterPlaceholder;
+        filterInput.setAttribute('aria-label', filterPlaceholder);
+        filterInput.value = this.subListFilter;
+        filterInput.addEventListener('input', () => {
+            this.subListFilter = filterInput.value;
+            const query = this.subListFilter.trim().toLowerCase();
+            listSidebar.querySelectorAll<HTMLElement>('.config-row-nav__item').forEach((node) => {
+                const text = node.dataset.filterText ?? '';
+                node.hidden = Boolean(query && !text.includes(query));
+            });
+        });
+        const overviewBtn = button(this.showOverview ? '收起总览表' : '展开总览表', 'button button--ghost button--sm', () => {
+            this.showOverview = !this.showOverview;
+            this.render();
+        });
+        overviewBtn.setAttribute('aria-pressed', String(this.showOverview));
+        actions.append(filterInput, overviewBtn);
+        header.append(element('h3', 'config-panel__title', title), actions);
+        return header;
     }
 
     private createOverviewColumn(title: string, content: HTMLElement): HTMLElement {
@@ -1584,24 +1716,23 @@ class ConfigTool {
 
     private createDataEditor(table: CsvTableState): HTMLElement {
         this.ensureTableRowSelection(table);
-        const panel = element('section', 'config-panel config-panel--data');
-        const header = element('div', 'config-panel__header');
-        header.append(element('h3', 'config-panel__title', `数据行 · ${table.rows.length}`));
-        panel.append(header);
+        const panel = element('section', `config-panel config-panel--data${this.showOverview ? ' config-panel--with-overview' : ''}`);
+        const listSidebar = this.createRowList(table);
+        panel.append(this.createDataPanelHeader(`数据行 · ${table.rows.length}`, listSidebar, '筛选数据行…'));
 
         const editor = this.keepScroll(element('div', 'config-data-editor'), `table:${table.id}:data:editor`);
-        editor.append(
-            this.createRowList(table),
-            this.createDataWorkspace(table),
-            this.createOverviewColumn('全部数据', this.createReadonlyTable(table))
-        );
+        editor.append(listSidebar, this.createDataWorkspace(table));
         panel.append(editor);
+        if (this.showOverview) {
+            panel.append(this.createOverviewColumn('全部数据', this.createReadonlyTable(table)));
+        }
         return panel;
     }
 
     private createRowList(table: CsvTableState): HTMLElement {
         const sidebar = element('aside', 'config-row-nav');
         const list = this.keepScroll(element('div', 'config-row-nav__list'), `table:${table.id}:rows:list`);
+        const query = this.subListFilter.trim().toLowerCase();
         if (table.rows.length === 0) {
             list.append(element('div', 'config-row-nav__empty', '暂无数据行。'));
         }
@@ -1609,26 +1740,28 @@ class ConfigTool {
         table.rows.forEach((row, rowIndex) => {
             const item = element('div', 'config-row-nav__item');
             const dirty = this.isTableRowDirty(table, rowIndex);
+            const labelText = rowLabel(row, rowIndex);
+            item.dataset.filterText = `${labelText} ${Object.values(row).join(' ')}`.toLowerCase();
+            item.hidden = Boolean(query && !item.dataset.filterText.includes(query));
             const rowButton = element('button', navSelectClass(table.selectedRowIndex === rowIndex, dirty)) as HTMLButtonElement;
             rowButton.type = 'button';
-            rowButton.textContent = rowLabel(row, rowIndex);
+            rowButton.textContent = labelText;
             rowButton.title = dirty ? '未保存修改' : '';
             rowButton.addEventListener('click', () => {
                 table.selectedRowIndex = rowIndex;
                 this.render();
             });
             item.append(rowButton, this.createRowNavActions([
-                this.createMoveButton('上移', rowIndex === 0, () => this.moveRow(table, rowIndex, -1)),
-                this.createMoveButton('下移', rowIndex === table.rows.length - 1, () => this.moveRow(table, rowIndex, 1)),
-                button('删除', 'button button--ghost config-row-nav__delete', () => void this.removeRow(table, rowIndex))
+                this.createMoveButton('↑', rowIndex === 0, () => this.moveRow(table, rowIndex, -1)),
+                this.createMoveButton('↓', rowIndex === table.rows.length - 1, () => this.moveRow(table, rowIndex, 1)),
+                button('×', 'button button--ghost config-row-nav__delete', () => void this.removeRow(table, rowIndex))
             ]));
             list.append(item);
         });
 
         sidebar.append(
             this.createRowNavToolbar([
-                button('新增', 'button button--secondary config-row-nav__add', () => this.addRow(table)),
-                button('保存', 'button button--primary config-row-nav__save', () => void this.saveTableRows(table))
+                button('＋ 新增数据行', 'button button--secondary button--sm config-row-nav__add', () => this.addRow(table))
             ]),
             list
         );
@@ -1672,7 +1805,13 @@ class ConfigTool {
         }
 
         table.savedRows.forEach((row, rowIndex) => {
-            const tr = element('tr');
+            const tr = element('tr', table.selectedRowIndex === rowIndex ? 'config-data-table__row--active' : '');
+            if (rowIndex < table.rows.length) {
+                tr.addEventListener('click', () => {
+                    table.selectedRowIndex = rowIndex;
+                    this.render();
+                });
+            }
             tr.append(element('td', 'config-data-table__index', String(rowIndex + 1)));
             table.savedFields.forEach((field) => {
                 const td = element('td');
@@ -2097,13 +2236,13 @@ class ConfigTool {
     private createJsonEditor(constant: ConstantState): HTMLElement {
         const panel = element('section', 'config-panel config-panel--json');
         const header = element('div', 'config-panel__header');
+        const validation = element('span', 'config-json-status', this.jsonStatus(constant.text));
         const actions = element('div', 'config-panel__actions');
         actions.append(
-            button('格式化 JSON', 'button button--secondary button--header', () => this.formatConstant(constant)),
-            button('保存', 'button button--primary button--header', () => void this.save('JSON 内容已保存。', { kind: 'constant', constant }))
+            validation,
+            button('格式化 JSON', 'button button--secondary button--sm', () => this.formatConstant(constant))
         );
         header.append(element('h3', 'config-panel__title', 'JSON 内容'), actions);
-        const validation = element('div', 'config-json-status', this.jsonStatus(constant.text));
         const textarea = element('textarea', 'config-json-editor') as HTMLTextAreaElement;
         textarea.value = constant.text;
         textarea.spellcheck = false;
@@ -2111,7 +2250,7 @@ class ConfigTool {
             constant.text = textarea.value;
             validation.textContent = this.jsonStatus(constant.text);
         });
-        panel.append(header, validation, textarea);
+        panel.append(header, textarea);
         return panel;
     }
 
@@ -2137,7 +2276,7 @@ class ConfigTool {
         this.tables.push(table);
         this.activeKind = 'table';
         this.selected = { kind: 'table', id: table.id };
-        this.status = '已创建 CSV 表草稿，保存后写入文件。';
+        this.status = '已创建 CSV 表草稿';
         this.render();
     }
 
@@ -2157,7 +2296,7 @@ class ConfigTool {
         this.constants.push(constant);
         this.activeKind = 'constant';
         this.selected = { kind: 'constant', id: constant.id };
-        this.status = '已创建 JSON 草稿，保存后写入文件。';
+        this.status = '已创建 JSON 草稿';
         this.render();
     }
 
@@ -2176,7 +2315,7 @@ class ConfigTool {
         this.structures.push(structure);
         this.activeKind = 'structure';
         this.selected = { kind: 'structure', id: structure.id };
-        this.status = '已创建自定义结构草稿，保存后写入 schema。';
+        this.status = '已创建结构草稿';
         this.render();
     }
 
@@ -2195,12 +2334,12 @@ class ConfigTool {
         this.enums.push(enumSchema);
         this.activeKind = 'enum';
         this.selected = { kind: 'enum', id: enumSchema.id };
-        this.status = '已创建自定义枚举草稿，保存后写入 schema。';
+        this.status = '已创建枚举草稿';
         this.render();
     }
 
     private async deleteTable(table: CsvTableState): Promise<void> {
-        if (!window.confirm(`删除 CSV 表 ${table.moduleKey}？确认后会立即保存并删除对应文件。`)) {
+        if (!window.confirm(`删除 CSV 表 ${table.moduleKey}？`)) {
             return;
         }
         if (table.originalPath) {
@@ -2213,7 +2352,7 @@ class ConfigTool {
     }
 
     private async deleteConstant(constant: ConstantState): Promise<void> {
-        if (!window.confirm(`删除 JSON ${constant.moduleKey}？确认后会立即保存并删除对应文件。`)) {
+        if (!window.confirm(`删除 JSON ${constant.moduleKey}？`)) {
             return;
         }
         if (constant.originalPath) {
@@ -2231,7 +2370,7 @@ class ConfigTool {
             this.render();
             return;
         }
-        if (!window.confirm(`删除结构 ${structure.key}？确认后会立即保存。`)) {
+        if (!window.confirm(`删除结构 ${structure.key}？`)) {
             return;
         }
         this.structures = this.structures.filter((item) => item.id !== structure.id);
@@ -2246,7 +2385,7 @@ class ConfigTool {
             this.render();
             return;
         }
-        if (!window.confirm(`删除枚举 ${enumSchema.key}？确认后会立即保存。`)) {
+        if (!window.confirm(`删除枚举 ${enumSchema.key}？`)) {
             return;
         }
         this.enums = this.enums.filter((item) => item.id !== enumSchema.id);
@@ -2263,7 +2402,7 @@ class ConfigTool {
         });
         table.activeTab = 'schema';
         table.selectedFieldIndex = table.fields.length - 1;
-        this.status = '已新增字段，编辑后点击保存写入文件。';
+        this.status = '已新增字段';
         this.render();
     }
 
@@ -2283,7 +2422,7 @@ class ConfigTool {
         const targetIndex = fieldIndex + direction;
         swapItems(table.fields, fieldIndex, targetIndex);
         table.selectedFieldIndex = remapMovedSelection(table.selectedFieldIndex, fieldIndex, targetIndex);
-        this.status = '字段顺序已调整，点击保存写入文件。';
+        this.status = '已调整顺序';
         this.render();
     }
 
@@ -2298,7 +2437,7 @@ class ConfigTool {
             this.render();
             return;
         }
-        if (!window.confirm(`删除字段 ${field.key}？确认后会立即保存并从所有数据行移除该列。`)) {
+        if (!window.confirm(`删除字段 ${field.key}（将移除所有行中的该列）？`)) {
             return;
         }
         const fieldIndex = table.fields.indexOf(field);
@@ -2345,7 +2484,7 @@ class ConfigTool {
         table.rows.push(Object.fromEntries(table.fields.map((field) => [field.key, defaultCellValue(field.type)])));
         table.activeTab = 'data';
         table.selectedRowIndex = table.rows.length - 1;
-        this.status = '已新增数据行，编辑后点击保存写入文件。';
+        this.status = '已新增数据行';
         this.render();
     }
 
@@ -2356,13 +2495,13 @@ class ConfigTool {
         }
         swapItems(table.rows, rowIndex, targetIndex);
         table.selectedRowIndex = remapMovedSelection(table.selectedRowIndex, rowIndex, targetIndex);
-        this.status = '数据行顺序已调整，点击保存写入文件。';
+        this.status = '已调整顺序';
         this.render();
     }
 
     private async removeRow(table: CsvTableState, rowIndex: number): Promise<void> {
         const row = table.rows[rowIndex];
-        if (!row || !window.confirm(`删除数据行 ${rowLabel(row, rowIndex)}？确认后会立即保存。`)) {
+        if (!row || !window.confirm(`删除数据行 ${rowLabel(row, rowIndex)}？`)) {
             return;
         }
         table.rows = table.rows.filter((_, index) => index !== rowIndex);
@@ -2381,7 +2520,7 @@ class ConfigTool {
             description: ''
         });
         structure.selectedFieldIndex = structure.fields.length - 1;
-        this.status = '已新增结构字段，编辑后点击保存写入文件。';
+        this.status = '已新增结构字段';
         this.render();
     }
 
@@ -2392,7 +2531,7 @@ class ConfigTool {
         }
         swapItems(structure.fields, fieldIndex, targetIndex);
         structure.selectedFieldIndex = remapMovedSelection(structure.selectedFieldIndex, fieldIndex, targetIndex);
-        this.status = '结构字段顺序已调整，点击保存写入文件。';
+        this.status = '已调整顺序';
         this.render();
     }
 
@@ -2404,7 +2543,7 @@ class ConfigTool {
         };
         enumSchema.values.push(enumValue);
         this.sortEnumStateValues(enumSchema, enumValue);
-        this.status = '已新增枚举值，编辑后点击保存写入文件。';
+        this.status = '已新增枚举值';
         this.render();
     }
 
@@ -2418,7 +2557,7 @@ class ConfigTool {
     }
 
     private async removeStructureField(structure: StructureState, field: StructureFieldSchema): Promise<void> {
-        if (!window.confirm(`删除结构字段 ${field.key}？确认后会立即保存。`)) {
+        if (!window.confirm(`删除结构字段 ${field.key}？`)) {
             return;
         }
         const fieldIndex = structure.fields.indexOf(field);
@@ -2432,7 +2571,7 @@ class ConfigTool {
     }
 
     private async removeEnumValue(enumSchema: EnumState, enumValue: EnumValueSchema): Promise<void> {
-        if (!window.confirm(`删除枚举值 ${enumValue.key}？确认后会立即保存。`)) {
+        if (!window.confirm(`删除枚举值 ${enumValue.key}？`)) {
             return;
         }
         const valueIndex = enumSchema.values.indexOf(enumValue);
@@ -2539,7 +2678,7 @@ class ConfigTool {
 
     private async saveTableRows(table: CsvTableState, successStatus = '数据行已保存。'): Promise<void> {
         if (!this.writable) {
-            this.status = '只读模式，无法写入配置文件。';
+            this.status = '只读模式';
             this.render();
             return;
         }
@@ -2553,7 +2692,7 @@ class ConfigTool {
 
         const selectionSnapshot = this.captureSelectionSnapshot();
         this.loading = true;
-        this.status = '正在保存数据行。';
+        this.status = '保存中…';
         this.render();
 
         try {
@@ -2662,7 +2801,57 @@ class ConfigTool {
         return await this.repository.save(request);
     }
 
+    private isItemDirty(item: CsvTableState | ConstantState | StructureState | EnumState): boolean {
+        if ('rows' in item) {
+            return !item.savedModuleKey
+                || this.hasUnsavedTableDefinition(item)
+                || item.rows.length !== item.savedRows.length
+                || item.rows.some((_, rowIndex) => this.isTableRowDirty(item, rowIndex));
+        }
+        if ('text' in item) {
+            return !item.savedModuleKey
+                || item.moduleKey !== item.savedModuleKey
+                || item.description !== item.savedDescription
+                || item.text !== item.savedText;
+        }
+        if ('values' in item) {
+            return this.isEnumDirty(item);
+        }
+        return this.isStructureDirty(item);
+    }
+
+    private async saveActiveSelection(): Promise<void> {
+        if (!this.selected) {
+            return;
+        }
+        if (this.selected.kind === 'table') {
+            const table = this.tables.find((item) => item.id === this.selected?.id);
+            if (!table) return;
+            if (table.activeTab === 'data' && !this.hasUnsavedTableDefinition(table) && table.savedModuleKey) {
+                await this.saveTableRows(table);
+            } else {
+                await this.save('表定义已保存。', { kind: 'table', table });
+            }
+            return;
+        }
+        if (this.selected.kind === 'constant') {
+            const constant = this.constants.find((item) => item.id === this.selected?.id);
+            if (constant) await this.save('JSON 定义已保存。', { kind: 'constant', constant });
+            return;
+        }
+        if (this.selected.kind === 'structure') {
+            const structure = this.structures.find((item) => item.id === this.selected?.id);
+            if (structure) await this.save('结构定义已保存。', { kind: 'structure', structure });
+            return;
+        }
+        const enumSchema = this.enums.find((item) => item.id === this.selected?.id);
+        if (enumSchema) await this.save('枚举定义已保存。', { kind: 'enum', enumSchema });
+    }
+
     destroy(): void {
+        if (typeof window !== 'undefined') {
+            window.removeEventListener('keydown', this.onKeydown);
+        }
         this.container.replaceChildren();
     }
 
@@ -2719,7 +2908,7 @@ class ConfigTool {
 
     private async generateCode(): Promise<void> {
         if (!this.writable) {
-            this.status = '只读模式，无法生成代码。';
+            this.status = '只读模式';
             this.render();
             return;
         }
@@ -2729,13 +2918,13 @@ class ConfigTool {
             return;
         }
         if (this.hasUnsavedChanges()) {
-            this.status = '存在未保存修改，请先保存后再生成代码。';
+            this.status = '请先保存修改后再生成代码';
             this.render();
             return;
         }
 
         this.loading = true;
-        this.status = '正在生成代码。';
+        this.status = '生成中…';
         this.render();
 
         try {
@@ -2751,7 +2940,7 @@ class ConfigTool {
 
     private async save(successStatus = '配置已保存。', validationTarget: SaveValidationTarget = { kind: 'none' }): Promise<void> {
         if (!this.writable) {
-            this.status = '只读模式，无法写入配置文件。';
+            this.status = '只读模式';
             this.render();
             return;
         }
@@ -2766,7 +2955,7 @@ class ConfigTool {
 
         const selectionSnapshot = this.captureSelectionSnapshot();
         this.loading = true;
-        this.status = '正在保存配置。';
+        this.status = '保存中…';
         this.render();
 
         try {

@@ -7,38 +7,121 @@ const options = (values, selected) => Object.entries(values).map(([value, label]
 const parameters = new URLSearchParams(location.search);
 let tab = ['assets', 'profiles', 'colors'].includes(parameters.get('tab')) ? parameters.get('tab') : 'assets';
 let selected = parameters.get('asset') ?? parameters.get('profile');
+let inspectorTab = 'spec';
 let data, dirty = false, busy = false;
 let stateFilter = 'all';
 
 const labelFor = (profileId) => data?.catalog?.profiles?.[profileId]?.label ?? data?.config?.profileLabels?.[profileId] ?? profileId;
 
+function confirmDialog(title, message, acceptLabel = '确认', { cancelLabel = '取消', danger = false } = {}) {
+    return new Promise((resolve) => {
+        const dialog = document.createElement('dialog');
+        dialog.className = 'dev-dialog';
+        dialog.setAttribute('aria-label', title);
+        const heading = document.createElement('h2');
+        heading.textContent = title;
+        const body = document.createElement('p');
+        body.textContent = message;
+        const actionsBar = document.createElement('div');
+        actionsBar.className = 'dialog-actions';
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'button button--secondary';
+        cancelBtn.textContent = cancelLabel;
+        cancelBtn.onclick = () => dialog.close('cancel');
+        const acceptBtn = document.createElement('button');
+        acceptBtn.type = 'button';
+        acceptBtn.className = `button ${danger ? 'button--danger' : 'button--primary'}`;
+        acceptBtn.textContent = acceptLabel;
+        acceptBtn.onclick = () => dialog.close('accept');
+        actionsBar.append(cancelBtn, acceptBtn);
+        dialog.append(heading, body, actionsBar);
+        document.body.append(dialog);
+        dialog.addEventListener('close', () => {
+            const accepted = dialog.returnValue === 'accept';
+            dialog.remove();
+            resolve(accepted);
+        }, { once: true });
+        dialog.showModal();
+    });
+}
+
+function setInspectorTab(nextTab) {
+    inspectorTab = nextTab;
+    const isAssetDetail = tab === 'assets' && selected !== '__new__';
+    $('#inspector-tabs').hidden = !isAssetDetail;
+    document.querySelectorAll('[data-inspector]').forEach((btn) => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.inspector === inspectorTab));
+    });
+    if (isAssetDetail) {
+        $('#panel').hidden = inspectorTab !== 'spec';
+        $('#generation-panel').hidden = inspectorTab !== 'generate';
+    } else {
+        $('#panel').hidden = false;
+        $('#generation-panel').hidden = true;
+    }
+}
+
 const workflow = createWorkflowUI({
     basePath,
     getData: () => data,
     notify: status,
+    confirm: confirmDialog,
     onChange: () => { if (data) { renderFilters(); renderList(); renderHeading(); } },
+    onRequestRefine: () => {
+        setInspectorTab('generate');
+        const correction = $('#generation-panel [name=correction]');
+        correction?.focus();
+    },
     beforeGenerate: async () => {
-        if (busy || !$('#form').reportValidity()) return false;
-        return !dirty || await save(assetChange($('#form')));
+        if (busy) return false;
+        const form = $('#form');
+        if (!form) return false;
+        if (!form.checkValidity()) {
+            setInspectorTab('spec');
+            form.reportValidity();
+            return false;
+        }
+        return !dirty || await save(assetChange(form));
     },
     canSaveVersion: () => {
         if (busy) return false;
-        if (dirty) { status('需求有未保存修改，请先保存需求或撤销修改，再保存版本。', 'error'); return false; }
+        if (dirty) {
+            status('请先保存需求后再保存版本', 'error');
+            setInspectorTab('spec');
+            return false;
+        }
         return true;
     }
 });
 
 function status(message, kind = '') {
-    $('#status').textContent = message;
-    $('#status').className = kind;
-    if (kind === 'error') $('#status').scrollIntoView({ block: 'center' });
+    const el = $('#status');
+    el.textContent = message;
+    el.className = `status-pill${kind ? ` status-pill--${kind}` : ''}`;
 }
-function canLeave() { return !busy && !workflow.busy && (!dirty || confirm('有尚未保存的修改。放弃这些修改并继续？')); }
+
+async function canLeave() {
+    if (busy || workflow.busy) return false;
+    if (!dirty) return true;
+    return confirmDialog('未保存修改', '放弃未保存的修改？', '放弃', { cancelLabel: '继续编辑', danger: true });
+}
+
+function syncDirtyState(isDirty) {
+    dirty = isDirty;
+    const saveBtn = $('#save');
+    if (saveBtn) saveBtn.disabled = !dirty;
+    const resetBtn = $('#reset');
+    if (resetBtn) resetBtn.disabled = !dirty;
+    const dot = $('#spec-dirty-dot');
+    if (dot) dot.hidden = !dirty;
+}
+
 function markDirty() {
-    dirty = true;
-    $('#save').disabled = false;
-    status('有未保存的修改。');
+    syncDirtyState(true);
+    status('有未保存修改', 'dirty');
 }
+
 async function load() {
     busy = true;
     try {
@@ -46,113 +129,246 @@ async function load() {
         const result = await response.json();
         if (!response.ok) throw new Error(result.error);
         data = result;
-        dirty = false;
+        syncDirtyState(false);
         $('#category').innerHTML = '<option value="all">全部类别</option>' + options(Object.fromEntries(Object.keys(data.catalog.profiles).map((key) => [key, labelFor(key)])));
         await workflow.refresh(true);
         render();
-        status('已读取当前配置。');
+        status('就绪');
     } catch (error) { status(error.message, 'error'); }
     finally { busy = false; }
 }
+
 async function save(change) {
     busy = true;
-    $('#form fieldset').disabled = true;
-    status('正在校验并保存…');
+    const fieldset = $('#form fieldset');
+    if (fieldset) fieldset.disabled = true;
+    status('保存中…');
     try {
         const response = await fetch(`${basePath}/api/editor`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ revision: data.revision, ...change }) });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error);
         data = result;
-        dirty = false;
+        syncDirtyState(false);
         if (change.action === 'save-asset') selected = change.asset.id;
         if (change.action === 'remove-asset') selected = null;
         await workflow.refresh(true);
         render();
-        status(change.action === 'remove-asset' ? '已从清单移除。已有图片与任务记录保留。' : '已保存。已有版本保留，可继续生成候选。', 'success');
+        status(change.action === 'remove-asset' ? '已移除' : '已保存', 'success');
         return true;
     } catch (error) { status(error.message, 'error'); return false; }
-    finally { busy = false; $('#form fieldset').disabled = false; }
+    finally { busy = false; const fs = $('#form fieldset'); if (fs) fs.disabled = false; }
 }
-function select(nextTab, id) {
-    if (!canLeave()) return;
+
+async function select(nextTab, id) {
+    if (!await canLeave()) return;
     tab = nextTab;
     selected = id;
-    dirty = false;
+    syncDirtyState(false);
     render();
-    if (tab === 'profiles') $('#form [name=prompt]').focus();
-    if (!dirty) status('已读取当前配置。');
+    if (tab === 'profiles') $('#form [name=prompt]')?.focus();
+    if (!dirty) status('就绪');
 }
+
 function renderFilters() {
-    $('#state-filters').hidden = tab !== 'assets';
+    const show = tab === 'assets';
+    $('#state-filters').hidden = !show;
+    if (!show || !data) return;
     $('#state-filters').innerHTML = Object.entries(stateLabels).map(([key, label]) => {
         const count = data.catalog.assets.filter((asset) => key === 'all' || workflow.stateFor(asset.id)?.state === key).length;
-        return `<button class="button" data-state="${key}" aria-pressed="${key === stateFilter}">${label} ${count}</button>`;
+        return `<button class="filter-chip" type="button" data-state="${key}" aria-pressed="${key === stateFilter}">${label} <span>${count}</span></button>`;
     }).join('');
-    $('#state-filters').querySelectorAll('button').forEach((button) => { button.onclick = () => { stateFilter = button.dataset.state; renderFilters(); renderList(); }; });
+    $('#state-filters').querySelectorAll('button').forEach((button) => {
+        button.onclick = () => { stateFilter = button.dataset.state; renderFilters(); renderList(); };
+    });
 }
+
 function renderHeading() {
-    const asset = tab === 'assets' && data.catalog.assets.find((entry) => entry.id === selected);
+    const asset = tab === 'assets' && selected !== '__new__' && data?.catalog.assets.find((entry) => entry.id === selected);
     $('#asset-heading').hidden = !asset;
     if (!asset) return;
     const summary = workflow.stateFor(asset.id);
     const published = workflow.state.published[asset.id];
-    $('#asset-heading').innerHTML = `<div class="candidate-heading"><div><p class="kicker">${escape(labelFor(asset.profile))} / ${escape(asset.id)}</p><h2>${escape(asset.name)}</h2></div><span class="badge">${stateLabels[summary?.state] ?? '待读取'}</span></div>
-        <p class="help">${summary?.approved ? `已保存版本：${escape(summary.approved)}` : '尚无符合当前规格的已保存版本'}${published ? `<br>当前发布版本：${escape(published.job)}` : ' · 尚未发布'}</p>`;
+    const stateText = stateLabels[summary?.state] ?? '待读取';
+    $('#asset-heading').innerHTML = `
+        <div class="asset-topbar__info">
+            <span class="badge">${escape(labelFor(asset.profile))}</span>
+            <h2 class="asset-topbar__title">${escape(asset.name)}</h2>
+            <code class="asset-topbar__id">${escape(asset.id)}</code>
+            <span class="badge badge--state-${escape(summary?.state ?? 'ready')}">${escape(stateText)}</span>
+            ${summary?.approved ? `<span class="asset-topbar__meta">已选版本：${escape(summary.approved)}</span>` : ''}
+            ${published ? `<span class="asset-topbar__meta">已发布：${escape(published.job)}</span>` : ''}
+        </div>
+        <div class="asset-topbar__actions">
+            <button id="copy" class="button button--ghost button--sm" type="button">复制</button>
+            <button id="remove" class="button button--danger button--sm" type="button">移除</button>
+        </div>`;
+    $('#copy').addEventListener('click', async () => {
+        if (!await canLeave()) return;
+        selected = '__new__';
+        render({ ...asset, id: '', name: asset.name + '（副本）' });
+        markDirty();
+    });
+    $('#remove').addEventListener('click', async () => {
+        if (busy) return;
+        const confirmed = await confirmDialog(
+            '移除资产',
+            `移除“${asset.name}”？历史图片与任务记录不会删除。`,
+            '移除',
+            { danger: true }
+        );
+        if (confirmed) save({ action: 'remove-asset', id: asset.id });
+    });
 }
+
 function renderList() {
     $('#asset-tools').hidden = tab !== 'assets';
-    if (tab === 'colors') { $('#list').innerHTML = '<p class="empty">配色与 DESIGN.md 的 YAML 同步。修改色值会影响所有资产的生产规格。</p>'; return; }
-    const query = $('#search').value.toLowerCase();
-    const category = $('#category').value;
-    const entries = tab === 'assets' ? data.catalog.assets.filter((asset) => (stateFilter === 'all' || workflow.stateFor(asset.id)?.state === stateFilter) && (category === 'all' || asset.profile === category) && `${asset.id} ${asset.name}`.toLowerCase().includes(query))
-        : Object.entries(data.catalog.profiles).map(([id]) => ({ id, name: labelFor(id) }));
-    $('#list').innerHTML = entries.map((entry) => `<button class="button" type="button" data-id="${escape(entry.id)}" aria-current="${entry.id === selected}"><strong>${escape(entry.name)}</strong><small>${escape(entry.id)}${tab === 'assets' ? ' · ' + (stateLabels[workflow.stateFor(entry.id)?.state] ?? '待生成') : ''}</small></button>`).join('') || '<p class="empty">没有匹配的资产。</p>';
-    $('#list').querySelectorAll('button').forEach((button) => button.addEventListener('click', () => {
-        if (!canLeave()) return;
-        dirty = false;
-        select(tab, button.dataset.id);
+    if (tab === 'colors') {
+        $('#list').innerHTML = '';
+        return;
+    }
+    if (tab === 'assets') {
+        const query = $('#search').value.trim().toLowerCase();
+        const category = $('#category').value;
+        const entries = data.catalog.assets.filter((asset) =>
+            (stateFilter === 'all' || workflow.stateFor(asset.id)?.state === stateFilter)
+            && (category === 'all' || asset.profile === category)
+            && `${asset.id} ${asset.name}`.toLowerCase().includes(query)
+        );
+        $('#list').innerHTML = entries.map((entry) => {
+            const thumbJob = workflow.jobsFor(entry.id).find((job) => job.preview);
+            const stateKey = workflow.stateFor(entry.id)?.state ?? 'ready';
+            const stateText = stateLabels[stateKey] ?? '待生成';
+            return `<button class="object-item" type="button" data-id="${escape(entry.id)}" aria-current="${entry.id === selected}">
+                <span class="object-item__thumb">${thumbJob ? `<img src="${escape(thumbJob.preview)}" alt="">` : '<span class="object-item__placeholder"></span>'}</span>
+                <span class="object-item__body">
+                    <strong class="object-item__name">${escape(entry.name)}</strong>
+                    <small class="object-item__meta"><span class="state-dot state-dot--${escape(stateKey)}"></span>${escape(stateText)} · ${escape(entry.id)}</small>
+                </span>
+            </button>`;
+        }).join('') || '<p class="empty">没有匹配的资产。</p>';
+    } else {
+        const entries = Object.entries(data.catalog.profiles).map(([id, profile]) => ({
+            id,
+            name: labelFor(id),
+            meta: `${profile.canvas.join('×')} px · ${data.catalog.assets.filter((a) => a.profile === id).length} 项`
+        }));
+        $('#list').innerHTML = entries.map((entry) => `
+            <button class="object-item object-item--compact" type="button" data-id="${escape(entry.id)}" aria-current="${entry.id === selected}">
+                <span class="object-item__body">
+                    <strong class="object-item__name">${escape(entry.name)}</strong>
+                    <small class="object-item__meta">${escape(entry.meta)}</small>
+                </span>
+            </button>`).join('') || '<p class="empty">暂无类别。</p>';
+    }
+    $('#list').querySelectorAll('button').forEach((btn) => btn.addEventListener('click', () => {
+        select(tab, btn.dataset.id);
     }));
 }
-function actions(isAsset, existing) {
-    return `<div class="actions"><button id="save" class="button button--primary button--header" type="submit" disabled>保存${tab === 'colors' ? '配色' : tab === 'profiles' ? '共同风格与规格' : '需求'}</button><button id="reset" class="button" type="button">撤销未保存修改</button>${isAsset && existing ? '<button id="copy" class="button" type="button">复制为新资产</button><button id="remove" type="button" class="button danger">从清单移除</button>' : ''}</div>`;
+
+function actions(submitLabel, isNew = false) {
+    return `<div class="inspector-footer">
+        ${isNew ? '<button id="cancel-new" class="button button--ghost" type="button">取消</button>' : '<button id="reset" class="button button--ghost" type="button" disabled>撤销修改</button>'}
+        <button id="save" class="button button--primary" type="submit" disabled>${submitLabel}</button>
+    </div>`;
 }
+
 function dimensions(prefix, canvas) {
     return `<div class="dimensions"><label class="dev-field">宽度（px）<input class="setup-field__input" name="${prefix}Width" type="number" min="16" max="3840" step="1" required value="${canvas[0]}"></label><label class="dev-field">高度（px）<input class="setup-field__input" name="${prefix}Height" type="number" min="16" max="3840" step="1" required value="${canvas[1]}"></label></div>`;
 }
+
 function assetForm(asset, existing) {
     const profile = data.catalog.profiles[asset.profile];
-    return `<div class="panel-top"><div><h2>${existing ? '资产需求' : '新增资产'}</h2><p class="help">描述决定画面内容，分类规范提供共同风格。生成前会自动保存当前需求。</p></div></div>
-    <form id="form"><fieldset><div class="fields">
-        <div class="identity-fields wide">
-        <label class="dev-field">资产 ID<input class="setup-field__input" name="id" required pattern="[a-z0-9]+([.\\-][a-z0-9]+)*" value="${escape(asset.id)}" ${existing ? 'readonly' : ''} placeholder="draft.item.recovery-bottle"><span class="help">小写字母、数字、点或连字符。创建后保持稳定。</span></label>
-        <label class="dev-field">名称<input class="setup-field__input" name="name" required value="${escape(asset.name)}" placeholder="回复药瓶"></label>
-        <label class="dev-field">资产类别<select class="setup-field__input" name="profile">${options(Object.fromEntries(Object.keys(data.catalog.profiles).map((key) => [key, labelFor(key)])), asset.profile)}</select></label>
-        </div>
-        <label class="dev-field wide">详细画面描述<textarea class="setup-field__input" name="brief" required rows="7" placeholder="主体外形、动作、构图、材质、光照、必须保留的特征、禁止出现的内容。">${escape(asset.brief)}</textarea></label>
-        <div class="callout wide"><strong><a id="edit-profile"></a></strong><p id="profile-summary"></p><p class="help" id="profile-impact"></p></div>
-        <label class="dev-field">设计来源<select class="setup-field__input" name="source">${options(Object.fromEntries(data.sources.map((entry) => [entry.file, entry.file])), asset.source)}</select></label>
-        <label class="dev-field">来源章节（可选）<input class="setup-field__input" name="heading" list="headings" value="${escape(asset.heading)}" placeholder="对应文档的二级标题"><datalist id="headings"></datalist></label>
-        <p class="help wide">来源用于追溯与校验，不会自动全文加入提示词。影响画面的要求请写入上方描述。</p>
-        <label class="dev-field">生成方式<select class="setup-field__input" name="route">${options({ codex: 'Codex CLI 生图', svg: '按描述生成 SVG' }, asset.route)}</select></label>
-        <label class="dev-field check wide"><input name="customCanvas" type="checkbox" ${asset.canvas ? 'checked' : ''}>为这件资产单独设置画布尺寸</label>
-        <div class="wide" id="custom-canvas">${dimensions('canvas', asset.canvas ?? profile.canvas)}</div>
-    </div>${actions(true, existing)}</fieldset></form>`;
+    const openAdvanced = !existing || Boolean(asset.canvas);
+    return `
+    <form id="form" class="inspector-form">
+        <fieldset class="inspector-form__body">
+            ${!existing ? `<div class="inspector-form__title"><h2>新建资产</h2></div>` : ''}
+            <div class="fields">
+                ${!existing ? `<label class="dev-field wide">资产 ID<input class="setup-field__input" name="id" required pattern="[a-z0-9]+([.\\-][a-z0-9]+)*" value="${escape(asset.id)}" placeholder="如 item.potion" title="小写字母、数字、点或连字符"></label>` : `<input type="hidden" name="id" value="${escape(asset.id)}">`}
+                <label class="dev-field wide">名称<input class="setup-field__input" name="name" required value="${escape(asset.name)}" placeholder="回复药瓶"></label>
+                <label class="dev-field">资产类别<select class="setup-field__input" name="profile">${options(Object.fromEntries(Object.keys(data.catalog.profiles).map((key) => [key, labelFor(key)])), asset.profile)}</select></label>
+                <label class="dev-field">生成方式<select class="setup-field__input" name="route">${options({ codex: 'Codex CLI 生图', svg: '按描述生成 SVG' }, asset.route)}</select></label>
+                <label class="dev-field wide">详细画面描述<textarea class="setup-field__input" name="brief" required rows="7" placeholder="描述主体、构图、材质与风格…">${escape(asset.brief)}</textarea></label>
+                <div class="style-callout wide">
+                    <div class="style-callout__head">
+                        <a id="edit-profile" class="style-callout__link"></a>
+                        <span class="style-callout__spec" id="profile-spec"></span>
+                    </div>
+                    <details class="style-callout__details"><summary>查看共同风格提示词</summary><p id="profile-summary"></p></details>
+                </div>
+                <details class="inspector-section wide" ${openAdvanced ? 'open' : ''}>
+                    <summary>来源追溯与画布覆盖</summary>
+                    <div class="fields inspector-section__grid">
+                        <label class="dev-field">设计来源<select class="setup-field__input" name="source">${options(Object.fromEntries(data.sources.map((entry) => [entry.file, entry.file])), asset.source)}</select></label>
+                        <label class="dev-field">来源章节（可选）<input class="setup-field__input" name="heading" list="headings" value="${escape(asset.heading)}" placeholder="对应文档标题"><datalist id="headings"></datalist></label>
+                        <label class="dev-field check wide"><input name="customCanvas" type="checkbox" ${asset.canvas ? 'checked' : ''}>为这件资产单独设置画布尺寸</label>
+                        <div class="wide" id="custom-canvas">${dimensions('canvas', asset.canvas ?? profile.canvas)}</div>
+                    </div>
+                </details>
+            </div>
+        </fieldset>
+        ${actions(existing ? '保存需求' : '创建资产', !existing)}
+    </form>`;
 }
+
 function profileForm(id, profile) {
-    const count = data.catalog.assets.filter((asset) => asset.profile === id).length;
-    return `<p class="kicker">共同风格与规格 / ${escape(id)}</p><h2>${escape(labelFor(id))}</h2><p class="help">本次修改影响此类别的 ${count} 件资产。共同风格会加入每次生成的画面要求；参考图在生成时按需选择。修改风格后，旧候选保留并标记为规格过期。</p>
-    <form id="form"><fieldset><div class="fields"><label class="dev-field wide">共同风格描述<textarea class="setup-field__input" name="prompt" required rows="7">${escape(profile.prompt)}</textarea></label>
-    <div class="wide">${dimensions('canvas', profile.canvas)}</div>
-    <label class="dev-field">背景<select class="setup-field__input" name="background">${options({ transparent: '透明背景', opaque: '完整不透明背景' }, profile.background)}</select></label>
-    <label class="dev-field">导出长边尺寸（px）<input class="setup-field__input" name="exports" required value="${escape(profile.exports.join(', '))}" placeholder="32, 48, 64, 96"><span class="help">使用逗号或空格分隔；每项为 16–3840 的整数。</span></label>
-    <p class="callout wide">已有单独画布设置的资产保留自己的尺寸。共同风格、背景和导出尺寸仍随本类别更新。</p></div>${actions(false)}</fieldset></form>`;
+    const linkedAssets = data.catalog.assets.filter((asset) => asset.profile === id);
+    return `
+    <div class="editor-page-head">
+        <p class="kicker">共同风格与规格 / ${escape(id)}</p>
+        <h2>${escape(labelFor(id))}</h2>
+        <p class="help">应用于 ${linkedAssets.length} 件资产</p>
+    </div>
+    <form id="form" class="inspector-form">
+        <fieldset class="inspector-form__body">
+            <div class="fields">
+                <label class="dev-field wide">共同风格描述<textarea class="setup-field__input" name="prompt" required rows="7">${escape(profile.prompt)}</textarea></label>
+                <div class="wide">${dimensions('canvas', profile.canvas)}</div>
+                <label class="dev-field">背景<select class="setup-field__input" name="background">${options({ transparent: '透明背景', opaque: '完整不透明背景' }, profile.background)}</select></label>
+                <label class="dev-field">导出长边尺寸（px）<input class="setup-field__input" name="exports" required value="${escape(profile.exports.join(', '))}" placeholder="32, 48, 64, 96"></label>
+                ${linkedAssets.length ? `<div class="wide linked-assets"><span class="setup-field__label">使用此风格的资产（${linkedAssets.length}）</span><div class="chip-list">${linkedAssets.map((a) => `<button type="button" class="filter-chip" data-jump-asset="${escape(a.id)}">${escape(a.name)}</button>`).join('')}</div></div>` : ''}
+            </div>
+        </fieldset>
+        ${actions('保存风格与规格')}
+    </form>`;
 }
+
 function colorsForm() {
-    return `<p class="kicker">项目配色 / DESIGN.md</p><h2>配色规范</h2><p class="help">使用取色器或输入六位十六进制色值。保存只更新 YAML 中的颜色，保留其他配置与正文。</p>
-    <form id="form"><fieldset><div class="color-grid">${Object.entries(data.colors).map(([key, value], index) => `<div class="color-row panel"><label class="dev-field" for="color-${index}">${escape(key)}</label><div class="color-inputs"><input class="setup-field__input" type="color" value="${escape(value)}" data-color="${index}" aria-label="${escape(key)} 取色器"><input class="setup-field__input" type="text" id="color-${index}" name="${escape(key)}" value="${escape(value)}" required pattern="#[0-9a-fA-F]{6}" aria-label="${escape(key)} 色值"></div></div>`).join('')}</div>${actions(false)}</fieldset></form>`;
+    const swatches = Object.entries(data.colors).map(([key, value]) => `<span class="palette-strip__item" style="background:${escape(value)}" title="${escape(key)}: ${escape(value)}"></span>`).join('');
+    return `
+    <div class="colors-workspace">
+        <div class="editor-page-head">
+            <p class="kicker">项目配色 / DESIGN.md</p>
+            <h2>配色规范</h2>
+        </div>
+        <div class="palette-strip" aria-hidden="true">${swatches}</div>
+        <form id="form" class="inspector-form">
+            <fieldset class="inspector-form__body">
+                <div class="color-grid">${Object.entries(data.colors).map(([key, value], index) => `
+                    <div class="color-card">
+                        <div class="color-card__swatch" style="background:${escape(value)}" data-swatch="${index}"></div>
+                        <div class="color-card__body">
+                            <label class="color-card__name" for="color-${index}">${escape(key)}</label>
+                            <div class="color-inputs">
+                                <input class="setup-field__input" type="color" value="${escape(value)}" data-color="${index}" aria-label="${escape(key)} 取色器">
+                                <input class="setup-field__input" type="text" id="color-${index}" name="${escape(key)}" value="${escape(value)}" required pattern="#[0-9a-fA-F]{6}" aria-label="${escape(key)} 色值">
+                            </div>
+                        </div>
+                    </div>`).join('')}
+                </div>
+            </fieldset>
+            ${actions('保存配色')}
+        </form>
+    </div>`;
 }
+
 function render(draft) {
-    document.querySelectorAll('[data-tab]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.tab === tab)));
+    document.querySelectorAll('[data-tab]').forEach((btn) => btn.setAttribute('aria-pressed', String(btn.dataset.tab === tab)));
+
+    const isColors = tab === 'colors';
+    $('#library-rail').hidden = isColors;
+    $('#workbench-layout').classList.toggle('workbench-layout--full', isColors);
+
     let asset;
     if (tab === 'assets') {
         if (selected !== '__new__' && !data.catalog.assets.some((entry) => entry.id === selected)) selected = data.catalog.assets[0]?.id ?? '__new__';
@@ -166,23 +382,38 @@ function render(draft) {
     } else if (tab === 'profiles') {
         if (!Object.hasOwn(data.catalog.profiles, selected)) selected = Object.keys(data.catalog.profiles)[0];
         $('#panel').innerHTML = profileForm(selected, data.catalog.profiles[selected]);
-    } else $('#panel').innerHTML = colorsForm();
+    } else {
+        $('#panel').innerHTML = colorsForm();
+    }
+
+    const showWorkflow = tab === 'assets' && selected !== '__new__';
+    $('#workflow-panel').hidden = !showWorkflow;
+    $('#workspace-body').classList.toggle('workbench-split--single', !showWorkflow);
+    if (showWorkflow) workflow.render(asset);
+    setInspectorTab(showWorkflow ? inspectorTab : 'spec');
+
     renderList();
     renderFilters();
     renderHeading();
-    const showWorkflow = tab === 'assets' && selected !== '__new__';
-    $('#panel').hidden = false;
-    $('#workflow-panel').hidden = !showWorkflow;
-    if (showWorkflow) workflow.render(asset);
+
     const url = new URL(location.href);
     url.search = '';
     url.searchParams.set('tab', tab);
     if (tab !== 'colors') url.searchParams.set(tab === 'assets' ? 'asset' : 'profile', selected);
     history.replaceState(null, '', url);
+
     const form = $('#form');
     form.addEventListener('input', markDirty);
     form.addEventListener('change', markDirty);
-    $('#reset').addEventListener('click', () => { if (canLeave()) { dirty = false; render(); status('已撤销未保存的修改。'); } });
+    $('#reset')?.addEventListener('click', async () => {
+        if (await canLeave()) { syncDirtyState(false); render(); status('已撤销修改'); }
+    });
+    $('#cancel-new')?.addEventListener('click', async () => {
+        selected = data.catalog.assets[0]?.id ?? '__new__';
+        syncDirtyState(false);
+        render();
+    });
+
     if (tab === 'assets') {
         const sync = () => {
             const profile = data.catalog.profiles[form.elements.profile.value];
@@ -194,10 +425,10 @@ function render(draft) {
             const source = data.sources.find((entry) => entry.file === form.elements.source.value);
             $('#headings').innerHTML = (source?.headings ?? []).map((heading) => `<option value="${escape(heading)}"></option>`).join('');
             const profileId = form.elements.profile.value;
-            $('#edit-profile').textContent = `共同风格 · ${labelFor(profileId)}`;
+            $('#edit-profile').textContent = `共同风格 · ${labelFor(profileId)} ↗`;
             $('#edit-profile').href = `${basePath}?tab=profiles&profile=${encodeURIComponent(profileId)}`;
-            $('#profile-summary').textContent = `${profile.prompt}\n默认画布 ${profile.canvas.join(' × ')} px · 导出长边 ${profile.exports.join(' / ')} px · ${profile.background === 'transparent' ? '透明背景' : '完整不透明背景'}`;
-            $('#profile-impact').textContent = `此类别的 ${data.catalog.assets.filter((entry) => entry.profile === profileId).length} 件资产共用这份风格，修改会影响整个类别。`;
+            $('#profile-spec').textContent = `${profile.canvas.join('×')} px · 导出 ${profile.exports.join('/')} px · ${profile.background === 'transparent' ? '透明' : '不透明'}`;
+            $('#profile-summary').textContent = profile.prompt;
         };
         form.addEventListener('change', sync);
         sync();
@@ -206,24 +437,28 @@ function render(draft) {
             event.preventDefault();
             select('profiles', form.elements.profile.value);
         });
-        $('#copy')?.addEventListener('click', () => {
-            if (!canLeave()) return;
-            selected = '__new__';
-            render({ ...asset, id: '', name: asset.name + '（副本）' });
-            markDirty();
-            $('#panel').scrollIntoView();
-        });
-        $('#remove')?.addEventListener('click', () => {
-            if (busy || !confirm(`从生产清单移除“${asset.name}”？${dirty ? '未保存的修改将丢弃。' : ''}已有图片、历史任务及发布资源会保留。`)) return;
-            save({ action: 'remove-asset', id: asset.id });
+    } else if (tab === 'profiles') {
+        form.querySelectorAll('[data-jump-asset]').forEach((btn) => {
+            btn.addEventListener('click', () => select('assets', btn.dataset.jumpAsset));
         });
     } else if (tab === 'colors') {
         form.querySelectorAll('[data-color]').forEach((picker) => {
-            const text = $(`#color-${picker.dataset.color}`);
-            picker.addEventListener('input', () => { text.value = picker.value.toUpperCase(); });
-            text.addEventListener('input', () => { if (/^#[0-9a-f]{6}$/i.test(text.value)) picker.value = text.value; });
+            const idx = picker.dataset.color;
+            const text = $(`#color-${idx}`);
+            const swatch = form.querySelector(`[data-swatch="${idx}"]`);
+            picker.addEventListener('input', () => {
+                text.value = picker.value.toUpperCase();
+                if (swatch) swatch.style.background = text.value;
+            });
+            text.addEventListener('input', () => {
+                if (/^#[0-9a-f]{6}$/i.test(text.value)) {
+                    picker.value = text.value;
+                    if (swatch) swatch.style.background = text.value;
+                }
+            });
         });
     }
+
     form.addEventListener('submit', (event) => {
         event.preventDefault();
         if (busy) return;
@@ -231,11 +466,15 @@ function render(draft) {
         const canvas = [Number(values.canvasWidth), Number(values.canvasHeight)];
         if (tab === 'assets') {
             save(assetChange(form));
-        } else if (tab === 'profiles') save({ action: 'save-profile', id: selected, profile: { ...data.catalog.profiles[selected], prompt: values.prompt.trim(), canvas, background: values.background, exports: values.exports.trim().split(/[,，\s]+/).map(Number) } });
-        else save({ action: 'save-colors', colors: values });
+        } else if (tab === 'profiles') {
+            save({ action: 'save-profile', id: selected, profile: { ...data.catalog.profiles[selected], prompt: values.prompt.trim(), canvas, background: values.background, exports: values.exports.trim().split(/[,，\s]+/).map(Number) } });
+        } else {
+            save({ action: 'save-colors', colors: values });
+        }
     });
     if (tab === 'assets' && selected === '__new__') markDirty();
 }
+
 function assetChange(form) {
     const values = Object.fromEntries(new FormData(form));
     const asset = { id: values.id.trim(), name: values.name.trim(), profile: values.profile, route: values.route, source: values.source, brief: values.brief.trim() };
@@ -243,16 +482,30 @@ function assetChange(form) {
     if (values.customCanvas) asset.canvas = [Number(values.canvasWidth), Number(values.canvasHeight)];
     return { action: 'save-asset', originalId: selected === '__new__' ? null : selected, asset };
 }
-document.querySelectorAll('[data-tab]').forEach((button) => button.addEventListener('click', () => {
+
+document.querySelectorAll('[data-tab]').forEach((btn) => btn.addEventListener('click', () => {
     if (!data) return;
-    const profile = tab === 'assets' ? $('#form [name=profile]').value : tab === 'profiles' ? selected : null;
-    select(button.dataset.tab, button.dataset.tab === 'profiles' ? profile : null);
+    const profile = tab === 'assets' ? $('#form [name=profile]')?.value : tab === 'profiles' ? selected : null;
+    select(btn.dataset.tab, btn.dataset.tab === 'profiles' ? profile : null);
 }));
-$('#add').addEventListener('click', () => { if (data && canLeave()) select('assets', '__new__'); });
+
+document.querySelectorAll('[data-inspector]').forEach((btn) => btn.addEventListener('click', () => {
+    if (!data || tab !== 'assets' || selected === '__new__') return;
+    setInspectorTab(btn.dataset.inspector);
+}));
+
+$('#add').addEventListener('click', async () => { if (data && await canLeave()) select('assets', '__new__'); });
 $('#search').addEventListener('input', () => { if (data) renderList(); });
 $('#category').addEventListener('change', () => { if (data) renderList(); });
-$('#reload').addEventListener('click', () => { if (canLeave()) load(); });
+$('#reload').addEventListener('click', async () => { if (await canLeave()) load(); });
+window.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        if (!busy && dirty && $('#form')) $('#form').requestSubmit();
+    }
+});
 window.addEventListener('beforeunload', (event) => { if (dirty || busy) { event.preventDefault(); event.returnValue = ''; } });
+
 load();
 workflow.inspectCli();
 setInterval(() => { if (data && !busy && !workflow.busy) workflow.refresh().catch((error) => status(`状态更新失败：${error.message}`, 'error')); }, 3000);

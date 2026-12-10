@@ -5,7 +5,7 @@ export const question = (id, label, hint, type = 'textarea', options = {}) => ({
 export const step = (id, title, goal, fields) => ({ id, title, goal, fields });
 export const group = (id, title, fields) => ({ title, fields: fields.map((item) => ({ ...item, id: `${id}.${item.id}` })) });
 export const groupedStep = (id, title, goal, groups) => ({ id, title, goal, groups });
-export const overview = (hint = '保留尚未拆分的叙述和确认范围；也可逐步整理到下面的具体问题。') => question('overview', '分组说明', hint);
+export const overview = (hint = '') => question('overview', '分组说明', hint);
 
 function normalizeBasePath(value) {
     const trimmed = String(value || '/dev/design').trim();
@@ -24,7 +24,7 @@ export function normalizeWorkbookConfig(rawConfig = {}) {
         workbooksDir: rawConfig.workbooksDir ?? 'docs/design/workbooks',
         title: rawConfig.title ?? '设定作业本',
         heading: rawConfig.heading ?? '设定作业本',
-        summary: rawConfig.summary ?? '选一份设定，从眼前这一步开始。每次保存都会更新 Markdown 文档。',
+        summary: rawConfig.summary ?? '设定文档编辑与 Markdown 同步',
         menuPath: rawConfig.menuPath ?? '/dev',
         menuLabel: rawConfig.menuLabel ?? '返回开发工具',
         styleHref: rawConfig.styleHref ?? '/__game-dev-tool/style.css',

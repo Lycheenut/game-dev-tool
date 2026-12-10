@@ -22,9 +22,16 @@
             title: 'Game Dev Tool · 演示菜单',
             summary: '内置工具与外部注入工具示例',
             tools: [
-                createConfigToolEntry({ codegen: true }),
-                createDesignWorkbookEntry(),
-                createAssetWorkbenchEntry(),
+                createConfigToolEntry({
+                    codegen: true,
+                    description: '编辑 CSV 数据表、JSON 常量、自定义结构与枚举，并生成 TypeScript 代码'
+                }),
+                createDesignWorkbookEntry({
+                    description: '分步或分章节撰写设定文档，实时预览并导出同步 Markdown'
+                }),
+                createAssetWorkbenchEntry({
+                    description: '管理资产需求、共同风格与项目配色，生成并筛选视觉候选'
+                }),
                 {
                     id: 'custom-simulator',
                     label: '自定义工具示例',
@@ -34,13 +41,21 @@
                         const main = document.createElement('main');
                         main.className = 'dev-menu';
                         main.innerHTML = `
-                            <header class="dev-menu__header">
-                                <h1 class="dev-menu__title">自定义工具示例</h1>
-                                <p class="dev-menu__summary">这里可以挂载战斗模拟器或任意宿主工具。</p>
-                            </header>
-                            <nav class="dev-menu__actions">
-                                <a class="route-link" href="${menuPath}">返回开发工具</a>
-                            </nav>
+                            <div class="dev-menu__shell">
+                                <header class="dev-menu__header">
+                                    <h1 class="dev-menu__title">自定义工具示例</h1>
+                                    <p class="dev-menu__summary">这里可以挂载战斗模拟器或任意宿主工具。</p>
+                                </header>
+                                <nav class="dev-menu__actions">
+                                    <article class="dev-menu__item">
+                                        <div class="dev-menu__item-head">
+                                            <a class="route-link" href="${menuPath}">返回开发工具</a>
+                                            <span class="dev-menu__item-path">${menuPath}</span>
+                                        </div>
+                                        <p class="dev-menu__item-desc">回到工具集入口菜单</p>
+                                    </article>
+                                </nav>
+                            </div>
                         `;
                         target.replaceChildren(main);
                     }

@@ -40,9 +40,7 @@ export function createMarkdownEditor(input) {
     toolbar.setAttribute('role', 'group'); toolbar.setAttribute('aria-label', 'Markdown 格式与预览');
     const preview = document.createElement('div'); preview.className = 'markdown-preview'; preview.hidden = true;
     preview.id = `${input.id}-preview`; preview.setAttribute('role', 'region'); preview.setAttribute('aria-label', 'Markdown 排版预览'); preview.tabIndex = 0;
-    const help = document.createElement('p'); help.className = 'markdown-help';
-    const hint = '支持 Markdown；普通正文按行分段。Ctrl/Cmd+B 加粗，Ctrl/Cmd+I 斜体。';
-    help.textContent = hint;
+    const help = document.createElement('p'); help.className = 'markdown-help'; help.hidden = true;
     let previewing = false;
     function resize() {
         if (input.hidden || !input.isConnected) return;
@@ -51,17 +49,19 @@ export function createMarkdownEditor(input) {
         measurement.value = input.value;
         input.style.height = `${measurement.scrollHeight + input.offsetHeight - input.clientHeight}px`;
     }
-    function addButton(id, label, action) {
+    function addButton(id, label, action, target = toolbar) {
         const button = document.createElement('button'); button.type = 'button'; button.className = 'button button--ghost';
         button.title = label; button.setAttribute('aria-label', label);
         button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${icons[id]}"/></svg>`;
-        button.onclick = action; toolbar.append(button); return button;
+        button.onclick = action; target.append(button); return button;
     }
     function apply(format) {
         if (input.disabled || previewing) return;
         const edit = formatSelection(input.value, input.selectionStart, input.selectionEnd, format);
         if (input.value.length - (edit.end - edit.start) + edit.text.length > input.maxLength) {
-            help.textContent = `格式标记会超过 ${input.maxLength} 字上限，请先缩短内容。`; return;
+            help.textContent = `格式标记会超过 ${input.maxLength} 字上限，请先缩短内容。`;
+            help.hidden = false;
+            return;
         }
         input.focus(); input.setSelectionRange(edit.start, edit.end);
         // Native insertion keeps formatting changes in the textarea's undo history.
@@ -81,18 +81,20 @@ export function createMarkdownEditor(input) {
         previewing = value;
         if (value) {
             preview.innerHTML = renderFieldMarkdown(input.value);
-            if (!input.value.trim()) preview.textContent = '暂无内容，切换到编辑开始填写。';
+            if (!input.value.trim()) preview.textContent = '暂无内容';
         }
         input.hidden = value; preview.hidden = !value;
         formatButtons.forEach((button) => { button.hidden = value; });
         editButton.setAttribute('aria-pressed', String(!value)); previewButton.setAttribute('aria-pressed', String(value));
         if (!value) { resize(); input.focus(); }
     }
-    const editButton = addButton('edit', '编辑', () => setMode(false)); editButton.classList.add('markdown-mode');
-    const previewButton = addButton('preview', '预览', () => setMode(true));
+    const modeGroup = document.createElement('div'); modeGroup.className = 'markdown-mode';
+    const editButton = addButton('edit', '编辑', () => setMode(false), modeGroup);
+    const previewButton = addButton('preview', '预览', () => setMode(true), modeGroup);
+    toolbar.append(modeGroup);
     editButton.setAttribute('aria-pressed', 'true'); previewButton.setAttribute('aria-pressed', 'false');
     editButton.setAttribute('aria-controls', input.id); previewButton.setAttribute('aria-controls', preview.id);
-    function onInput() { resize(); help.textContent = hint; }
+    function onInput() { resize(); help.hidden = true; }
     function onKeydown(event) {
         if (event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return;
         const format = { b: 'bold', i: 'italic' }[event.key.toLowerCase()];

@@ -133,6 +133,7 @@ function createElement<K extends keyof HTMLElementTagNameMap>(
 export function mountDevMenu(options: DevMenuOptions): void {
     const isDev = options.isDev ?? true;
     const shell = createElement('main', 'dev-menu');
+    const container = createElement('div', 'dev-menu__shell');
     const header = createElement('header', 'dev-menu__header');
     header.append(
         createElement('h1', 'dev-menu__title', options.title ?? '开发工具'),
@@ -146,19 +147,21 @@ export function mountDevMenu(options: DevMenuOptions): void {
         if (!isToolVisible(tool, isDev)) {
             continue;
         }
+        const item = createElement('article', 'dev-menu__item');
+        const head = createElement('div', 'dev-menu__item-head');
         const link = createElement('a', 'route-link', tool.label);
         link.href = tool.path;
+        const routePath = createElement('span', 'dev-menu__item-path', tool.path);
+        head.append(link, routePath);
+        item.append(head);
         if (tool.description) {
-            const item = createElement('div', 'dev-menu__item');
-            const desc = createElement('p', 'dev-menu__item-desc', tool.description);
-            item.append(link, desc);
-            actions.append(item);
-        } else {
-            actions.append(link);
+            item.append(createElement('p', 'dev-menu__item-desc', tool.description));
         }
+        actions.append(item);
     }
 
-    shell.append(header, actions);
+    container.append(header, actions);
+    shell.append(container);
     options.container.replaceChildren(shell);
 }
 

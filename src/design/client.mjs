@@ -6,6 +6,7 @@ const basePath = (document.documentElement.dataset.basePath || '/dev/design').re
 
 let config, schema, bookIds = [], bookId = '';
 let book, current, selectedStep = 0, dirty = false, busy = false;
+let referencePref = null;
 const expandedRecords = new Map();
 let markdownEditors = [];
 
@@ -16,18 +17,20 @@ const make = (tag, text, className) => {
     return node;
 };
 const button = (text, action, className = '') => {
-    const variant = { primary: 'button--primary button--header', secondary: 'button--secondary' }[className] || className;
+    const variant = { primary: 'button--primary', secondary: 'button--secondary' }[className] || className;
     const node = make('button', text, `button ${variant}`);
     node.type = 'button';
     node.onclick = action;
     return node;
 };
-const notice = (message, error = false) => {
-    $('#notice').textContent = message;
-    $('#notice').className = error ? 'error' : '';
+const notice = (message, kind = '') => {
+    const el = $('#notice');
+    el.textContent = message;
+    el.className = `status-pill${kind === true || kind === 'error' ? ' status-pill--error' : kind ? ` status-pill--${kind}` : ''}`;
 };
 const draftKey = (id) => `${config.storagePrefix}:${bookId}:${id}`;
 const lastKey = () => `${config.storagePrefix}:last:${bookId}`;
+const refPrefKey = () => `${config.storagePrefix}:refOpen`;
 const valuesChanged = (kind, values, saved) => schema.recordFields(kind).some(({ id }) => getValue(values, id) !== getValue(saved, id));
 
 async function request(options) {
@@ -45,6 +48,13 @@ function setBusy(value) {
 
 function updateChangeActions() {
     document.querySelectorAll('[data-change-action]').forEach((node) => { node.disabled = busy || !dirty; });
+    const footerState = $('#editor-save-state');
+    if (footerState) {
+        footerState.textContent = dirty ? '未保存 · Ctrl+S' : '已保存';
+        footerState.classList.toggle('footer-status--dirty', dirty);
+    }
+    const activeDirtyDot = document.querySelector('[data-active-dirty]');
+    if (activeDirtyDot) activeDirtyDot.hidden = !dirty;
 }
 
 function rememberDraft() {
@@ -54,15 +64,15 @@ function rememberDraft() {
         if (dirty) localStorage.setItem(draftKey(current.id), JSON.stringify({ revision: book.revision, values: current.values }));
         else localStorage.removeItem(draftKey(current.id));
     } catch {
-        notice(dirty ? '有未保存修改；浏览器无法保留临时草稿，请及时保存到项目。' : '内容已还原，但浏览器临时草稿未能清除。', true);
+        notice(dirty ? '有未保存修改（无法写入浏览器临时草稿）' : '内容已还原', 'error');
         return;
     }
-    notice(dirty ? '有未保存修改 · 已在此浏览器保留临时草稿，点击保存后写入项目。' : '内容与已保存版本一致。');
+    notice(dirty ? '未保存' : '已同步', dirty ? 'dirty' : '');
 }
 
 async function revertChanges() {
     if (busy || !dirty) return;
-    if (!await choose(`将丢弃“${schema.recordTitle(current)}”的全部未保存修改，并恢复为上次加载或成功保存的内容。确定回退吗？`, '确认回退', '取消', { title: '回退修改', danger: true })) return;
+    if (!await choose(`放弃“${schema.recordTitle(current)}”的未保存修改？`, '确认回退', '取消', { title: '回退修改', danger: true })) return;
     current = structuredClone(book.records.find((record) => record.id === current.id));
     rememberDraft();
     render();
@@ -83,7 +93,7 @@ function choose(message, accept, cancel, { title = '保留你的修改', danger 
 }
 
 async function mayLeave() {
-    return !busy && (!dirty || await choose('当前修改尚未保存到项目。离开后，浏览器临时草稿仍会保留。', '离开并保留临时草稿', '继续填写'));
+    return !busy && (!dirty || await choose('当前修改尚未保存，确认离开？', '离开', '取消'));
 }
 
 function populateStatusFilter() {
@@ -97,7 +107,7 @@ function populateStatusFilter() {
         option.value = status;
         filter.append(option);
     }
-    $('#status-filter-label').hidden = statuses.length === 0;
+    filter.hidden = statuses.length === 0;
 }
 
 async function load(preferredId) {
@@ -105,7 +115,7 @@ async function load(preferredId) {
     try {
         const loaded = await request();
         book = loaded;
-        document.querySelectorAll('[data-book]').forEach((node) => node.setAttribute('aria-current', String(node.dataset.book === bookId)));
+        document.querySelectorAll('[data-book]').forEach((node) => node.setAttribute('aria-pressed', String(node.dataset.book === bookId)));
         populateStatusFilter();
         let savedId;
         try { savedId = localStorage.getItem(lastKey()); } catch { /* Browser storage is optional. */ }
@@ -134,7 +144,7 @@ async function selectRecord(id, guard = true) {
         const draft = JSON.parse(localStorage.getItem(draftKey(record.id)) || 'null');
         if (draft && schema.validValues(record.kind, draft.values, true)
             && valuesChanged(record.kind, draft.values, record.values)
-            && await choose(`找到“${schema.recordTitle(record)}”未保存的浏览器草稿${draft.revision !== book.revision ? '。项目版本已改变，恢复后请先核对内容' : ''}。`, '恢复临时草稿', '使用项目版本')) {
+            && await choose(`存在未保存的本地草稿${draft.revision !== book.revision ? '（项目版本已更新）' : ''}，是否恢复？`, '恢复草稿', '使用项目版本')) {
             current.values = draft.values;
             dirty = true;
             recovered = true;
@@ -144,7 +154,7 @@ async function selectRecord(id, guard = true) {
     selectedStep = 0;
     history.replaceState(null, '', `${basePath}?book=${encodeURIComponent(bookId)}&record=${encodeURIComponent(current.id)}`);
     render();
-    notice(recovered ? '已恢复浏览器草稿，尚未保存到项目；请核对内容后保存。' : '已读取项目文件 · 保存后自动更新 Markdown。');
+    notice(recovered ? '已恢复草稿' : '就绪', recovered ? 'dirty' : '');
 }
 
 function renderList() {
@@ -152,7 +162,7 @@ function renderList() {
     const search = $('#search').value.trim().toLowerCase();
     const statuses = bookConfig?.statusFilter || [];
     const status = statuses.length ? $('#status-filter').value : '';
-    $('#status-filter-label').hidden = statuses.length === 0;
+    $('#status-filter').hidden = statuses.length === 0;
     const shortcutKinds = bookConfig?.numberSearchKinds || [];
     const numberSearch = shortcutKinds.length ? new RegExp(`^(${shortcutKinds.join('|')})-(\\d+)$`).exec(search) : null;
 
@@ -179,9 +189,18 @@ function renderList() {
         for (const record of book.records.filter((entry) => entry.parentId === parentId && visible.has(entry.id)).sort(schema.compareRecordNumbers)) {
             const children = book.records.some((entry) => entry.parentId === record.id && visible.has(entry.id));
             const link = button('', () => selectRecord(record.id), 'record');
-            link.setAttribute('aria-current', String(current?.id === record.id));
+            const isActive = current?.id === record.id;
+            link.setAttribute('aria-current', String(isActive));
+            const titleLine = make('span', undefined, 'record__title-row');
+            titleLine.append(make('span', schema.recordTitle(record)));
+            if (isActive) {
+                const dot = make('span', undefined, 'dirty-dot');
+                dot.dataset.activeDirty = '';
+                dot.hidden = !dirty;
+                titleLine.append(dot);
+            }
             link.append(
-                make('span', schema.recordTitle(record)),
+                titleLine,
                 make('small', `${config.templates[record.kind].label}${record.values.status ? ` · ${record.values.status}` : ''}`)
             );
             const row = make('div', undefined, 'record-row');
@@ -217,9 +236,15 @@ function renderList() {
         }
     }
     appendTree(null, container);
-    if (!container.childElementCount) container.append(make('p', '没有符合条件的作业。', 'muted'));
-    $('#counts').textContent = `${book.records.length} 份作业`;
+    if (!container.childElementCount) container.append(make('p', '无匹配项', 'muted'));
+    $('#counts').textContent = `${book.records.length}`;
     $('#library-title').textContent = bookConfig?.libraryTitle || '我的作业';
+}
+
+function stepProgress(part) {
+    const fields = schema.stepGroups(part).flatMap((section) => section.fields);
+    const filled = fields.filter((item) => Boolean((getValue(current.values, item.id) || '').trim())).length;
+    return { filled, total: fields.length };
 }
 
 function renderEditor() {
@@ -228,16 +253,21 @@ function renderEditor() {
     const panel = $('#editor');
     panel.replaceChildren();
     if (!current) {
-        panel.append(make('p', '当前作业本暂无条目，点击左侧“＋ 新建”开始填写。', 'muted'));
+        panel.append(make('div', '暂无条目', 'empty-state'));
         return;
     }
     const bookConfig = config.books[bookId];
     const template = config.templates[current.kind];
     const singlePage = bookConfig?.layout === 'sections';
     panel.setAttribute('aria-label', singlePage ? '分组填写' : '分步填写');
+
+    const scrollArea = make('div', undefined, 'workbook-editor__scroll');
+    const doc = make('div', undefined, 'workbook-doc');
+
     const parent = book.records.find((entry) => entry.id === current.parentId);
+    const docMeta = make('div', undefined, 'doc-meta-bar');
     const breadcrumb = make('div', undefined, 'breadcrumb');
-    breadcrumb.append(make('span', template.label));
+    breadcrumb.append(make('span', template.label, 'badge'));
     if (parent) {
         const link = make('a', schema.recordTitle(parent));
         link.href = `${basePath}?book=${encodeURIComponent(bookId)}&record=${encodeURIComponent(parent.id)}`;
@@ -249,37 +279,83 @@ function renderEditor() {
         breadcrumb.append(make('span', '/'), link);
     }
     const metaId = schema.recordMetaId(current);
-    if (metaId) breadcrumb.append(make('span', `编号 ${metaId}`));
+    if (metaId) breadcrumb.append(make('span', `编号 ${metaId}`, 'badge'));
     if (template.recordTypes) {
         const rt = template.recordTypes;
         const typeLabel = rt.options[current[rt.field]];
-        if (typeLabel) breadcrumb.append(make('span', typeLabel));
+        if (typeLabel) breadcrumb.append(make('span', typeLabel, 'badge'));
     }
     for (const key of template.extraMetaFields || []) {
-        if (current[key]) breadcrumb.append(make('span', current[key]));
+        if (current[key]) breadcrumb.append(make('span', current[key], 'badge'));
     }
-    panel.append(breadcrumb, make('h2', schema.recordTitle(current), 'record-title'));
+    docMeta.append(breadcrumb);
+
+    if ((template.globalFields || []).length > 0) {
+        const globalControls = make('div', undefined, 'doc-global-fields');
+        for (const item of template.globalFields) {
+            const label = make('label', undefined, 'global-status');
+            label.htmlFor = `field-${item.id}`;
+            label.append(make('span', item.label));
+            const select = make('select', undefined, 'setup-field__input');
+            select.id = `field-${item.id}`;
+            select.title = item.hint;
+            for (const value of item.options) {
+                const option = make('option', value);
+                option.value = value;
+                select.append(option);
+            }
+            select.value = getValue(current.values, item.id);
+            select.onchange = () => { setValue(current.values, item.id, select.value); rememberDraft(); };
+            label.append(select);
+            globalControls.append(label);
+        }
+        docMeta.append(globalControls);
+    }
+
+    doc.append(docMeta, make('h2', schema.recordTitle(current), 'record-title'));
 
     if (!singlePage) {
         const steps = make('nav', undefined, 'steps');
         steps.setAttribute('aria-label', '填写步骤');
         template.steps.forEach((item, index) => {
+            const { filled, total } = stepProgress(item);
             const node = button('', () => { selectedStep = index; renderEditor(); });
             node.setAttribute('aria-current', index === selectedStep ? 'step' : 'false');
-            node.append(make('span', String(index + 1).padStart(2, '0'), 'step-number'), make('span', item.title));
+            node.append(
+                make('span', String(index + 1).padStart(2, '0'), 'step-number'),
+                make('span', item.title, 'step-title'),
+                make('span', `${filled}/${total}`, 'step-count')
+            );
             steps.append(node);
         });
-        panel.append(steps);
+        doc.append(steps);
+    } else if (template.steps.length > 1) {
+        const jumpNav = make('nav', undefined, 'section-jump-nav');
+        jumpNav.setAttribute('aria-label', '章节跳转');
+        template.steps.forEach((part, index) => {
+            const jumpBtn = button(`${String(index + 1).padStart(2, '0')} ${part.title}`, () => {
+                const target = document.getElementById(`section-${part.id}`);
+                target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 'filter-chip');
+            jumpNav.append(jumpBtn);
+        });
+        doc.append(jumpNav);
     }
 
     for (const [index, part] of template.steps.entries()) {
         if (!singlePage && index !== selectedStep) continue;
-        const content = singlePage ? make('section', undefined, 'workbook-section') : panel;
-        const intro = make('div', undefined, 'step-intro');
-        const heading = make('h3', part.title);
-        heading.id = `section-${part.id}`;
-        intro.append(make('p', singlePage ? String(index + 1).padStart(2, '0') : `第 ${index + 1} / ${template.steps.length} 步`, 'eyebrow'), heading, make('p', part.goal));
-        content.append(intro);
+        const content = singlePage ? make('section', undefined, 'workbook-section') : make('div', undefined, 'workbook-step-body');
+        if (singlePage) {
+            const intro = make('div', undefined, 'step-intro');
+            const heading = make('h3', `${String(index + 1).padStart(2, '0')} · ${part.title}`);
+            heading.id = `section-${part.id}`;
+            intro.append(heading);
+            if (part.goal) intro.append(make('p', part.goal));
+            content.append(intro);
+            content.setAttribute('aria-labelledby', heading.id);
+        } else if (part.goal) {
+            content.append(make('p', part.goal, 'step-goal'));
+        }
         const fields = make('div', undefined, 'fields');
         for (const section of schema.stepGroups(part)) {
             const groupNode = make(section.title ? 'fieldset' : 'div', undefined, 'dev-fieldset');
@@ -288,16 +364,19 @@ function renderEditor() {
                 const container = make('div', undefined, 'dev-field');
                 const label = make('label', `${item.label}${item.required ? ' *' : ''}`, 'setup-field__label');
                 label.htmlFor = `field-${item.id}`;
-                const hint = make('span', item.hint, 'hint');
-                hint.id = `hint-${item.id}`;
-                container.append(label, hint);
+                container.append(label);
+                if (item.hint) {
+                    const hint = make('span', item.hint, 'hint');
+                    hint.id = `hint-${item.id}`;
+                    container.append(hint);
+                }
                 const input = make(item.type === 'text' ? 'input' : 'textarea', undefined, 'setup-field__input');
                 input.id = `field-${item.id}`;
                 input.value = getValue(current.values, item.id) || '';
-                input.setAttribute('aria-describedby', hint.id);
+                if (item.hint) input.setAttribute('aria-describedby', `hint-${item.id}`);
                 input.setAttribute('aria-required', String(item.required));
                 input.maxLength = schema.fieldMaxLength(current.kind, item.id);
-                input.placeholder = item.required ? '请填写；未确认的内容保留 TODO。' : '可以后补；未确认的内容保留 TODO。';
+                input.placeholder = '';
                 input.oninput = () => {
                     setValue(current.values, item.id, input.value);
                     rememberDraft();
@@ -313,40 +392,28 @@ function renderEditor() {
             fields.append(groupNode);
         }
         content.append(fields);
-        if (singlePage) {
-            content.setAttribute('aria-labelledby', heading.id);
-            panel.append(content);
-        }
+        doc.append(content);
     }
 
-    const actions = make('div', undefined, 'actions');
-    for (const item of template.globalFields || []) {
-        const label = make('label', undefined, 'global-status');
-        label.htmlFor = `field-${item.id}`;
-        label.append(make('span', item.label));
-        const select = make('select', undefined, 'setup-field__input');
-        select.id = `field-${item.id}`;
-        select.title = item.hint;
-        for (const value of item.options) {
-            const option = make('option', value);
-            option.value = value;
-            select.append(option);
-        }
-        select.value = getValue(current.values, item.id);
-        select.onchange = () => { setValue(current.values, item.id, select.value); rememberDraft(); };
-        label.append(select);
-        actions.append(label);
-    }
+    scrollArea.append(doc);
+
+    const actions = make('div', undefined, 'workbook-editor__footer actions');
+    const footerStatus = make('span', '', 'footer-status');
+    footerStatus.id = 'editor-save-state';
+    const actionButtons = make('div', undefined, 'footer-buttons');
+
     const advance = !singlePage && selectedStep < template.steps.length - 1;
-    if (!singlePage && selectedStep > 0) actions.append(button('← 上一步', () => { selectedStep--; renderEditor(); }, 'secondary'));
+    if (!singlePage && selectedStep > 0) actionButtons.append(button('← 上一步', () => { selectedStep--; renderEditor(); }, 'secondary'));
     const changeActions = [
         button('回退修改', revertChanges, 'button--danger'),
         button('保存草稿', () => save(false), 'secondary'),
         button(advance ? '保存并下一步 →' : '保存本份作业', () => save(advance), 'primary')
     ];
     for (const node of changeActions) node.dataset.changeAction = '';
-    actions.append(...changeActions);
-    panel.append(actions, make('p', '* 为必填项，其他问题可后补。保存会自动更新 Markdown 文档；历史变更通过 Git 查阅。', 'save-help'));
+    actionButtons.append(...changeActions);
+    actions.append(footerStatus, actionButtons);
+
+    panel.append(scrollArea, actions);
     updateChangeActions();
 }
 
@@ -356,13 +423,50 @@ function referenceBlock(title, content) {
     return details;
 }
 
+function applyReferenceDrawerState(hasWarnings, refCount) {
+    const open = referencePref !== null ? referencePref : hasWarnings;
+    const toggle = $('#toggle-reference');
+    const drawer = $('#reference');
+    const layout = $('#workbook-layout');
+    if (toggle) {
+        toggle.setAttribute('aria-pressed', String(open));
+        toggle.textContent = hasWarnings ? `参考 (!)` : refCount > 0 ? `参考 (${refCount})` : '参考';
+        toggle.classList.toggle('button--warn', hasWarnings);
+    }
+    if (drawer) drawer.hidden = !open;
+    if (layout) layout.classList.toggle('workbook-layout--ref-open', open);
+}
+
 function renderReference() {
     const panel = $('#reference');
     panel.replaceChildren();
-    panel.append(make('p', 'REFERENCE', 'eyebrow'), make('h2', '写作时放在手边'));
-    if (!current) return;
+    const header = make('div', undefined, 'reference-drawer__header');
+    header.append(
+        make('h2', '参考资料'),
+        button('×', () => {
+            referencePref = false;
+            try { localStorage.setItem(refPrefKey(), '0'); } catch { /* ignore */ }
+            applyReferenceDrawerState(Number(panel.dataset.warningCount || 0) > 0, Number(panel.dataset.refCount || 0));
+        }, 'button--ghost button--sm')
+    );
+    panel.append(header);
+
+    if (!current) {
+        panel.dataset.warningCount = '0';
+        panel.dataset.refCount = '0';
+        applyReferenceDrawerState(false, 0);
+        return;
+    }
+
+    const body = make('div', undefined, 'reference-drawer__body');
     const bookConfig = config.books[bookId];
-    for (const warning of book.warnings || []) panel.append(make('p', warning, 'warning'));
+    let warningCount = 0;
+    let refCount = 0;
+
+    for (const warning of book.warnings || []) {
+        body.append(make('p', warning, 'warning'));
+        warningCount++;
+    }
     const lineage = [];
     let item = current;
     while (item) {
@@ -370,28 +474,42 @@ function renderReference() {
         item = book.records.find((entry) => entry.id === item.parentId);
     }
     for (const ancestor of lineage) {
-        for (const warning of ancestor.notices || []) panel.append(make('p', warning, 'warning'));
-        if (ancestor.context) panel.append(referenceBlock('已有上下文参考', ancestor.context));
+        for (const warning of ancestor.notices || []) {
+            body.append(make('p', warning, 'warning'));
+            warningCount++;
+        }
+        if (ancestor.context) {
+            body.append(referenceBlock('已有上下文参考', ancestor.context));
+            refCount++;
+        }
         const ancestorTemplate = config.templates[ancestor.kind];
         if (ancestorTemplate?.referenceAncestor && ancestor.id !== current.id) {
             const content = schema.recordFields(ancestor.kind).map((field) => {
                 const value = getValue(ancestor.values, field.id);
                 return value ? `${field.label}\n${value}` : '';
             }).filter(Boolean).join('\n\n');
-            panel.append(referenceBlock(`${ancestorTemplate.label}共用设定 · ${schema.recordTitle(ancestor)}`, content));
+            body.append(referenceBlock(`${ancestorTemplate.label}共用设定 · ${schema.recordTitle(ancestor)}`, content));
+            refCount++;
         }
     }
-    if (bookConfig?.guidance) panel.append(make('p', bookConfig.guidance, 'guidance'));
+    if (bookConfig?.guidance) {
+        body.append(make('p', bookConfig.guidance, 'guidance'));
+        refCount++;
+    }
     for (const { label, file } of bookConfig?.references || []) {
         const link = make('a', `${label} ↗`);
         link.href = `${basePath}/source?file=${encodeURIComponent(file)}`;
         link.target = '_blank';
         link.rel = 'noopener';
-        panel.append(link);
+        body.append(link);
+        refCount++;
     }
     const root = schema.exportRoot(book, current.id);
-    const targetNoun = bookConfig?.exportTargetNoun ? `，包含所属${bookConfig.exportTargetNoun}` : '';
-    panel.append(make('p', `保存时自动写入仓库中的 ${config.workbooksDir}/${bookId}/${schema.exportFileName(root)}${targetNoun}。请在表单中编辑，Markdown 的直接修改会在下次保存时被覆盖。`, 'storage-note'));
+    body.append(make('p', `导出：${config.workbooksDir}/${bookId}/${schema.exportFileName(root)}`, 'storage-note'));
+    panel.append(body);
+    panel.dataset.warningCount = String(warningCount);
+    panel.dataset.refCount = String(refCount + warningCount);
+    applyReferenceDrawerState(warningCount > 0, refCount + warningCount);
 }
 
 function render() {
@@ -414,7 +532,7 @@ async function save(advance) {
         try { localStorage.removeItem(draftKey(current.id)); } catch { /* The project save succeeded. */ }
         if (advance && selectedStep < config.templates[current.kind].steps.length - 1) selectedStep++;
         render();
-        notice(`已保存到项目 · 已自动导出 ${config.workbooksDir}/${bookId}/${schema.exportFileName(schema.exportRoot(book, current.id))}。`);
+        notice(`已保存 · ${schema.exportFileName(schema.exportRoot(book, current.id))}`, 'success');
     } catch (error) {
         notice(error.message, true);
     } finally {
@@ -466,12 +584,19 @@ async function initialize() {
         const requestedBook = new URLSearchParams(location.search).get('book');
         bookId = bookIds.includes(requestedBook) ? requestedBook : bookIds[0];
 
+        try {
+            const savedRef = localStorage.getItem(refPrefKey());
+            if (savedRef === '0') referencePref = false;
+            else if (savedRef === '1') referencePref = true;
+        } catch { /* ignore */ }
+
         const tabs = $('#book-tabs');
         tabs.replaceChildren();
         for (const id of bookIds) {
-            const tabButton = make('button', config.books[id].label, 'button');
+            const tabButton = make('button', config.books[id].label, 'segmented-tabs__item');
+            tabButton.type = 'button';
             tabButton.dataset.book = id;
-            tabButton.setAttribute('aria-current', String(id === bookId));
+            tabButton.setAttribute('aria-pressed', String(id === bookId));
             tabButton.onclick = async () => {
                 if (id === bookId || !await mayLeave()) return;
                 bookId = id;
@@ -481,6 +606,13 @@ async function initialize() {
             };
             tabs.append(tabButton);
         }
+
+        $('#toggle-reference').onclick = () => {
+            const isOpen = !$('#reference').hidden;
+            referencePref = !isOpen;
+            try { localStorage.setItem(refPrefKey(), referencePref ? '1' : '0'); } catch { /* ignore */ }
+            applyReferenceDrawerState(Number($('#reference').dataset.warningCount || 0) > 0, Number($('#reference').dataset.refCount || 0));
+        };
 
         $('#new').onclick = () => openNewDialog(config.books[bookId].rootKind);
         $('#close-dialog').onclick = () => $('#new-dialog').close();
@@ -514,7 +646,7 @@ async function initialize() {
                 $('#search').value = '';
                 $('#status-filter').value = '';
                 await selectRecord(book.selectedId, false);
-                notice(`新作业已保存，已自动导出 ${config.workbooksDir}/${bookId}/${schema.exportFileName(schema.exportRoot(book, current.id))}。`);
+                notice(`已创建 · ${schema.exportFileName(schema.exportRoot(book, current.id))}`, 'success');
             } catch (error) {
                 $('#create-error').textContent = error.message;
             } finally {
@@ -534,6 +666,12 @@ async function initialize() {
             link.click();
             setTimeout(() => URL.revokeObjectURL(url), 1000);
         };
+        window.addEventListener('keydown', (event) => {
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+                event.preventDefault();
+                if (!busy && dirty && current) save(false);
+            }
+        });
         window.addEventListener('beforeunload', (event) => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
 
         await load(new URLSearchParams(location.search).get('record'));
