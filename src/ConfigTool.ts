@@ -812,11 +812,13 @@ class ConfigTool {
         if (extraCenter) {
             actions.append(extraCenter);
         }
-        const saveButton = button(dirty ? '保存 *' : '保存', 'button button--primary button--sm', onSave);
-        actions.append(
+        const actionButtons = element('div', 'config-editor__action-buttons');
+        const saveButton = button(dirty ? '保存 *' : '保存', 'button button--primary button--sm config-editor__save', onSave);
+        actionButtons.append(
             saveButton,
             button('\u5220\u9664', 'button button--danger button--sm config-editor__delete', onDelete)
         );
+        actions.append(actionButtons);
         header.append(titleBlock, actions);
         return header;
     }

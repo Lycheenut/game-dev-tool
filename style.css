@@ -115,8 +115,8 @@ body {
     color: var(--text);
     background: var(--page-bg);
     font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
-    font-size: 14px;
-    line-height: 1.5;
+    font-size: 15px;
+    line-height: 1.55;
 }
 
 button,
@@ -158,8 +158,8 @@ textarea {
 /* Shared Buttons, Badges & Form Controls */
 .button,
 .route-link {
-    min-height: 34px;
-    padding: 0 12px;
+    min-height: 38px;
+    padding: 0 14px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -168,7 +168,7 @@ textarea {
     border: 1px solid var(--control-border);
     color: var(--text-bright);
     background: var(--button-bg);
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 500;
     text-decoration: none;
     cursor: pointer;
@@ -197,9 +197,9 @@ textarea:focus-visible {
 }
 
 .button--sm {
-    min-height: 28px;
-    padding: 0 10px;
-    font-size: 12px;
+    min-height: 32px;
+    padding: 0 11px;
+    font-size: 13px;
 }
 
 .button--primary,
@@ -254,16 +254,32 @@ textarea:focus-visible {
     margin-top: 0;
 }
 
+.app-shell .button--primary,
+.app-shell .button--secondary,
+.config-tool .button--primary,
+.config-tool .button--secondary,
+.workbook .button--primary,
+.workbook .button--secondary,
+.asset-editor .button--primary,
+.asset-editor .button--secondary,
+.asset-review .button--primary,
+.asset-review .button--secondary,
+.dev-dialog .button--primary,
+.dev-dialog .button--secondary {
+    width: auto;
+    margin-top: 0;
+}
+
 .badge,
 .tag {
     display: inline-flex;
     align-items: center;
-    padding: 2px 8px;
+    padding: 2px 9px;
     border-radius: 999px;
     background: var(--surface-raised);
     border: 1px solid var(--border-soft);
     color: var(--text-secondary);
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 500;
     line-height: 1.5;
     white-space: nowrap;
@@ -273,13 +289,13 @@ textarea:focus-visible {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 20px;
-    height: 18px;
+    min-width: 22px;
+    height: 20px;
     padding: 0 6px;
     border-radius: 999px;
     background: var(--surface-raised);
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
 }
 
@@ -300,8 +316,8 @@ textarea:focus-visible {
 }
 
 .filter-chip {
-    min-height: 26px;
-    padding: 0 9px;
+    min-height: 30px;
+    padding: 0 11px;
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -309,7 +325,7 @@ textarea:focus-visible {
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text-secondary);
-    font-size: 12px;
+    font-size: 13px;
     cursor: pointer;
     white-space: nowrap;
 }
@@ -337,8 +353,8 @@ textarea:focus-visible {
 }
 
 .segmented-tabs__item {
-    min-height: 28px;
-    padding: 0 10px;
+    min-height: 32px;
+    padding: 0 12px;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -346,7 +362,7 @@ textarea:focus-visible {
     border-radius: var(--radius-sm);
     background: transparent;
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 14px;
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
@@ -366,27 +382,28 @@ textarea:focus-visible {
 
 .setup-field__label {
     color: var(--text-secondary);
-    font-size: 12px;
+    font-size: 14px;
     font-weight: 600;
 }
 
 .setup-field__input {
     width: 100%;
     min-width: 0;
-    min-height: 34px;
-    padding: 6px 10px;
+    min-height: 38px;
+    padding: 7px 12px;
     border-radius: var(--radius-sm);
     color: var(--text);
     background: var(--input-bg);
     border: 1px solid var(--border-strong);
+    font-size: 15px;
     line-height: 1.5;
 }
 
 .dev-field {
     display: grid;
-    gap: 6px;
+    gap: 7px;
     min-width: 0;
-    font-size: 12px;
+    font-size: 14px;
     font-weight: 600;
     color: var(--text-secondary);
 }
@@ -402,11 +419,11 @@ textarea:focus-visible {
 
 .dev-fieldset {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
+    grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+    gap: 18px;
     min-width: 0;
     margin: 0;
-    padding: 14px;
+    padding: 18px;
     border-radius: var(--radius-md);
     border: 1px solid var(--border);
     background: var(--surface);
@@ -418,8 +435,8 @@ textarea:focus-visible {
 }
 
 .dev-fieldset legend {
-    padding: 0 6px;
-    font-size: 12px;
+    padding: 0 8px;
+    font-size: 14px;
     font-weight: 600;
     color: var(--text-secondary);
 }
@@ -442,13 +459,13 @@ textarea:focus-visible {
 
 .dev-dialog h2 {
     margin: 0 0 8px;
-    font-size: 17px;
+    font-size: 19px;
 }
 
 .dev-dialog p {
     margin: 0;
     color: var(--text-secondary);
-    font-size: 13px;
+    font-size: 14px;
     line-height: 1.6;
 }
 
@@ -487,7 +504,7 @@ textarea:focus-visible {
     color: var(--text-subtle);
     border-radius: var(--radius-md);
     border: 1px dashed var(--border-dashed);
-    font-size: 13px;
+    font-size: 14px;
 }
 
 .callout {
@@ -497,7 +514,7 @@ textarea:focus-visible {
     border-left: 3px solid var(--primary);
     background: var(--surface-inset);
     color: var(--text-secondary);
-    font-size: 12px;
+    font-size: 13px;
     line-height: 1.6;
 }
 
@@ -516,7 +533,7 @@ textarea:focus-visible {
 .muted,
 .empty {
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 13px;
     line-height: 1.6;
     margin: 0;
 }
@@ -528,13 +545,13 @@ textarea:focus-visible {
     height: 100vh;
     min-height: 0;
     display: grid;
-    grid-template-rows: 48px minmax(0, 1fr);
+    grid-template-rows: 52px minmax(0, 1fr);
     overflow: hidden;
 }
 
 .app-topbar {
-    min-height: 48px;
-    padding: 0 14px;
+    min-height: 52px;
+    padding: 0 16px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -553,20 +570,20 @@ textarea:focus-visible {
 
 .app-topbar__title {
     margin: 0;
-    font-size: 15px;
+    font-size: 17px;
     font-weight: 700;
     white-space: nowrap;
 }
 
 .topbar-back {
-    min-height: 28px;
-    padding: 0 8px;
+    min-height: 32px;
+    padding: 0 10px;
     display: inline-flex;
     align-items: center;
     border-radius: var(--radius-sm);
     color: var(--text-secondary);
     text-decoration: none;
-    font-size: 12px;
+    font-size: 14px;
     font-weight: 500;
     white-space: nowrap;
 }
@@ -577,12 +594,12 @@ textarea:focus-visible {
 }
 
 .status-pill {
-    padding: 2px 10px;
+    padding: 3px 11px;
     border-radius: 999px;
     background: var(--surface-inset);
     border: 1px solid var(--border-soft);
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 13px;
     max-width: 340px;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -608,8 +625,8 @@ textarea:focus-visible {
 }
 
 .cli-pill {
-    min-height: 26px;
-    padding: 0 10px;
+    min-height: 30px;
+    padding: 0 11px;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -617,7 +634,7 @@ textarea:focus-visible {
     border: 1px solid var(--border);
     background: var(--surface-inset);
     color: var(--text-secondary);
-    font-size: 12px;
+    font-size: 13px;
     cursor: pointer;
     white-space: nowrap;
 }
@@ -676,7 +693,7 @@ textarea:focus-visible {
 
 .rail-title-group h2 {
     margin: 0;
-    font-size: 13px;
+    font-size: 15px;
     font-weight: 700;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -719,7 +736,7 @@ textarea:focus-visible {
 
 .dev-menu__title {
     margin: 0;
-    font-size: 24px;
+    font-size: 28px;
     font-weight: 700;
     letter-spacing: -0.01em;
 }
@@ -727,7 +744,7 @@ textarea:focus-visible {
 .dev-menu__summary {
     margin: 6px 0 0;
     color: var(--text-muted);
-    font-size: 14px;
+    font-size: 15px;
 }
 
 .dev-menu__actions {
@@ -767,7 +784,7 @@ textarea:focus-visible {
     border: 0;
     background: transparent;
     color: var(--text-bright);
-    font-size: 16px;
+    font-size: 18px;
     font-weight: 700;
 }
 
@@ -784,20 +801,20 @@ textarea:focus-visible {
 }
 
 .dev-menu__item-path {
-    padding: 2px 7px;
+    padding: 2px 8px;
     border-radius: var(--radius-sm);
     background: var(--surface-inset);
     border: 1px solid var(--border-soft);
     color: var(--text-subtle);
     font-family: ui-monospace, Consolas, monospace;
-    font-size: 11px;
+    font-size: 12px;
 }
 
 .dev-menu__item-desc {
     margin: 0;
     color: var(--text-muted);
-    font-size: 13px;
-    line-height: 1.55;
+    font-size: 14px;
+    line-height: 1.6;
 }
 
 /* ============================================================
@@ -812,7 +829,7 @@ textarea:focus-visible {
     height: 100%;
     min-height: 0;
     display: grid;
-    grid-template-columns: 280px minmax(0, 1fr);
+    grid-template-columns: clamp(260px, 20vw, 360px) minmax(0, 1fr);
     overflow: hidden;
 }
 
@@ -897,14 +914,14 @@ textarea:focus-visible {
 }
 
 .config-nav__key {
-    font-size: 13px;
+    font-size: 15px;
     font-weight: 600;
 }
 
 .config-nav__path,
 .config-nav__empty {
     color: var(--text-subtle);
-    font-size: 11px;
+    font-size: 13px;
 }
 
 .config-nav__empty {
@@ -944,7 +961,7 @@ textarea:focus-visible {
 .config-editor__title {
     margin: 0;
     align-self: center;
-    font-size: 14px;
+    font-size: 16px;
     font-weight: 700;
     white-space: nowrap;
 }
@@ -958,15 +975,15 @@ textarea:focus-visible {
 
 .config-field {
     min-width: 0;
-    flex: 1 1 180px;
-    max-width: 300px;
+    flex: 1 1 200px;
+    max-width: 360px;
     display: grid;
-    gap: 3px;
+    gap: 4px;
 }
 
 .config-field__label {
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 600;
 }
 
@@ -979,12 +996,13 @@ textarea:focus-visible {
 .config-json-editor {
     width: 100%;
     min-width: 0;
-    min-height: 30px;
+    min-height: 36px;
     border-radius: var(--radius-sm);
     color: var(--text);
     background: var(--input-bg);
     border: 1px solid var(--border-strong);
-    padding: 0 8px;
+    padding: 0 10px;
+    font-size: 14px;
 }
 
 .config-field__input:disabled,
@@ -1001,7 +1019,20 @@ textarea:focus-visible {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    gap: 10px;
+}
+
+.config-editor__action-buttons {
+    display: inline-grid;
+    grid-template-columns: repeat(2, minmax(84px, 1fr));
     gap: 8px;
+    flex-shrink: 0;
+}
+
+.config-editor__action-buttons .button {
+    width: 100%;
+    margin-top: 0;
+    min-height: 36px;
 }
 
 .config-panel {
@@ -1039,7 +1070,7 @@ textarea:focus-visible {
 
 .config-panel__title {
     margin: 0;
-    font-size: 13px;
+    font-size: 15px;
     font-weight: 600;
 }
 
@@ -1050,15 +1081,15 @@ textarea:focus-visible {
 }
 
 .config-panel__filter {
-    width: 180px;
-    min-height: 28px;
-    font-size: 12px;
+    width: 200px;
+    min-height: 32px;
+    font-size: 13px;
 }
 
 .config-data-editor {
     min-height: 0;
     display: grid;
-    grid-template-columns: 248px minmax(0, 1fr);
+    grid-template-columns: clamp(240px, 18vw, 340px) minmax(0, 1fr);
     overflow: hidden;
 }
 
@@ -1094,14 +1125,14 @@ textarea:focus-visible {
 
 .config-row-nav__select {
     min-width: 0;
-    min-height: 36px;
+    min-height: 40px;
     padding: 0 10px;
     border: 0;
     border-left: 3px solid transparent;
     color: var(--text);
     background: transparent;
     text-align: left;
-    font-size: 13px;
+    font-size: 14px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1146,14 +1177,14 @@ textarea:focus-visible {
 .config-row-nav__empty {
     padding: 16px 12px;
     color: var(--text-subtle);
-    font-size: 12px;
+    font-size: 13px;
     text-align: center;
 }
 
 .config-row-workspace {
     min-width: 0;
     min-height: 0;
-    padding: 14px 18px;
+    padding: 16px 20px;
     background: var(--surface);
     overflow: hidden;
 }
@@ -1161,11 +1192,12 @@ textarea:focus-visible {
 .config-row-editor {
     min-width: 0;
     min-height: 0;
+    width: 100%;
     height: 100%;
-    max-width: 780px;
+    max-width: 1200px;
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
-    gap: 12px;
+    gap: 14px;
     overflow: hidden;
 }
 
@@ -1176,7 +1208,7 @@ textarea:focus-visible {
 
 .config-row-editor__title {
     margin: 0;
-    font-size: 15px;
+    font-size: 16px;
     font-weight: 700;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1199,7 +1231,7 @@ textarea:focus-visible {
 }
 
 .config-row-field__label {
-    font-size: 12px;
+    font-size: 14px;
     font-weight: 700;
     color: var(--text-secondary);
 }
@@ -1211,7 +1243,7 @@ textarea:focus-visible {
 
 .config-row-field__meta {
     color: var(--text-subtle);
-    font-size: 11px;
+    font-size: 13px;
 }
 
 .config-overview {
@@ -1226,11 +1258,11 @@ textarea:focus-visible {
 
 .config-overview__title {
     margin: 0;
-    padding: 6px 14px;
+    padding: 7px 14px;
     border-bottom: 1px solid var(--border-soft);
     background: var(--surface-inset);
     color: var(--text-secondary);
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 600;
 }
 
@@ -1244,7 +1276,7 @@ textarea:focus-visible {
     width: max-content;
     min-width: 100%;
     border-collapse: collapse;
-    font-size: 12px;
+    font-size: 14px;
 }
 
 .config-data-table th,
@@ -1295,7 +1327,7 @@ textarea:focus-visible {
 
 .config-data-table__type {
     color: var(--text-subtle);
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 400;
 }
 
@@ -1411,32 +1443,32 @@ textarea:focus-visible {
 
 .config-structure-field__label {
     display: block;
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--text-secondary);
 }
 
 .config-structure-field__meta {
     display: block;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-subtle);
 }
 
 .config-json-status {
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 13px;
 }
 
 .config-json-editor {
     min-height: 0;
     height: 100%;
-    padding: 14px;
+    padding: 16px;
     border: 0;
     border-radius: 0;
     resize: none;
     font-family: "Cascadia Code", Consolas, monospace;
-    font-size: 13px;
-    line-height: 1.55;
+    font-size: 14px;
+    line-height: 1.6;
 }
 
 /* ============================================================
@@ -1445,7 +1477,7 @@ textarea:focus-visible {
 .workbench-layout {
     min-height: 0;
     display: grid;
-    grid-template-columns: 276px minmax(0, 1fr);
+    grid-template-columns: clamp(260px, 20vw, 360px) minmax(0, 1fr);
     overflow: hidden;
 }
 
@@ -1517,7 +1549,7 @@ textarea:focus-visible {
 }
 
 .object-item__name {
-    font-size: 13px;
+    font-size: 15px;
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1529,7 +1561,7 @@ textarea:focus-visible {
     align-items: center;
     gap: 5px;
     color: var(--text-subtle);
-    font-size: 11px;
+    font-size: 13px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1580,17 +1612,17 @@ textarea:focus-visible {
 
 .asset-topbar__title {
     margin: 0;
-    font-size: 15px;
+    font-size: 17px;
     font-weight: 700;
 }
 
 .asset-topbar__id {
-    font-size: 12px;
+    font-size: 13px;
     color: var(--text-muted);
 }
 
 .asset-topbar__meta {
-    font-size: 12px;
+    font-size: 13px;
     color: var(--text-subtle);
 }
 
@@ -1751,7 +1783,7 @@ textarea:focus-visible {
 
 .job-id {
     font-family: ui-monospace, Consolas, monospace;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-muted);
     overflow-wrap: anywhere;
 }
@@ -1763,7 +1795,7 @@ textarea:focus-visible {
 
 .filmstrip-header h3 {
     margin: 0;
-    font-size: 13px;
+    font-size: 15px;
     font-weight: 700;
 }
 
@@ -1924,12 +1956,12 @@ textarea:focus-visible {
 .inspector-form__title h2,
 .editor-page-head h2 {
     margin: 0 0 6px;
-    font-size: 18px;
+    font-size: 20px;
 }
 
 .kicker {
     margin: 0 0 4px;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
     color: var(--text-subtle);
 }
@@ -2163,12 +2195,12 @@ textarea:focus-visible {
 .workbook-layout {
     min-height: 0;
     display: grid;
-    grid-template-columns: 290px minmax(0, 1fr);
+    grid-template-columns: clamp(280px, 21vw, 400px) minmax(0, 1fr);
     overflow: hidden;
 }
 
 .workbook-layout--ref-open {
-    grid-template-columns: 290px minmax(0, 1fr) 310px;
+    grid-template-columns: clamp(260px, 18vw, 360px) minmax(0, 1fr) clamp(300px, 22vw, 440px);
 }
 
 .records-tree {
@@ -2189,7 +2221,7 @@ textarea:focus-visible {
     grid-column: 2;
     min-width: 0;
     min-height: 0;
-    padding: 6px 8px;
+    padding: 7px 10px;
     border: 0;
     border-left: 3px solid transparent;
     border-radius: var(--radius-sm);
@@ -2218,7 +2250,7 @@ textarea:focus-visible {
     align-items: center;
     justify-content: space-between;
     gap: 6px;
-    font-size: 13px;
+    font-size: 15px;
     font-weight: 500;
     overflow: hidden;
 }
@@ -2231,7 +2263,7 @@ textarea:focus-visible {
 
 .record-row .record small {
     color: var(--text-subtle);
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 400;
 }
 
@@ -2273,14 +2305,15 @@ textarea:focus-visible {
 .workbook-editor__scroll {
     min-height: 0;
     overflow: auto;
-    padding: 20px 28px 32px;
+    padding: 20px clamp(18px, 2.5vw, 36px) 32px;
 }
 
 .workbook-doc {
-    max-width: 820px;
+    width: 100%;
+    max-width: 1600px;
     margin: 0 auto;
     display: grid;
-    gap: 16px;
+    gap: 18px;
 }
 
 .doc-meta-bar {
@@ -2296,7 +2329,7 @@ textarea:focus-visible {
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
-    font-size: 12px;
+    font-size: 14px;
     color: var(--text-muted);
 }
 
@@ -2320,20 +2353,20 @@ textarea:focus-visible {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: 14px;
     color: var(--text-secondary);
 }
 
 .global-status .setup-field__input {
     width: auto;
-    min-height: 28px;
-    padding: 2px 8px;
-    font-size: 12px;
+    min-height: 32px;
+    padding: 2px 10px;
+    font-size: 14px;
 }
 
 .record-title {
     margin: 0;
-    font-size: 22px;
+    font-size: 26px;
     font-weight: 700;
     line-height: 1.3;
     overflow-wrap: anywhere;
@@ -2348,8 +2381,8 @@ textarea:focus-visible {
 }
 
 .steps button {
-    min-height: 32px;
-    padding: 0 10px;
+    min-height: 36px;
+    padding: 0 12px;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -2357,7 +2390,7 @@ textarea:focus-visible {
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--text-secondary);
-    font-size: 12px;
+    font-size: 14px;
 }
 
 .steps button[aria-current="step"] {
@@ -2370,21 +2403,21 @@ textarea:focus-visible {
 .step-number {
     color: var(--text-subtle);
     font-family: ui-monospace, Consolas, monospace;
-    font-size: 11px;
+    font-size: 12px;
 }
 
 .step-count {
-    padding: 0 5px;
+    padding: 0 6px;
     border-radius: 999px;
     background: var(--surface-inset);
     color: var(--text-muted);
-    font-size: 10px;
+    font-size: 12px;
 }
 
 .step-goal {
     margin: 0;
     color: var(--text-muted);
-    font-size: 13px;
+    font-size: 14px;
 }
 
 .section-jump-nav {
@@ -2420,13 +2453,13 @@ textarea:focus-visible {
 
 .workbook-section .step-intro h3 {
     margin: 0;
-    font-size: 15px;
+    font-size: 17px;
 }
 
 .workbook-section .step-intro p {
     margin: 4px 0 0;
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: 13px;
 }
 
 .workbook-section .dev-fieldset {
@@ -2490,22 +2523,22 @@ textarea:focus-visible {
 
 .markdown-source {
     display: block;
-    min-height: calc(3lh + 16px);
+    min-height: calc(4lh + 20px);
     height: auto;
-    padding: 10px 12px !important;
+    padding: 14px 16px !important;
     overflow-y: hidden;
     border: 0 !important;
     border-radius: 0;
-    font-size: 15px;
-    line-height: 1.7 !important;
+    font-size: 17px;
+    line-height: 1.8 !important;
 }
 
 .markdown-preview {
-    min-height: calc(3lh + 24px);
-    padding: 12px 14px;
+    min-height: calc(4lh + 24px);
+    padding: 14px 16px;
     overflow-wrap: anywhere;
-    font-size: 15px;
-    line-height: 1.75;
+    font-size: 17px;
+    line-height: 1.8;
 }
 
 .markdown-preview > :first-child { margin-top: 0; }
@@ -2537,7 +2570,7 @@ textarea:focus-visible {
 }
 
 .footer-status {
-    font-size: 12px;
+    font-size: 13px;
     color: var(--text-muted);
 }
 
@@ -2574,7 +2607,7 @@ textarea:focus-visible {
 
 .reference-drawer__header h2 {
     margin: 0;
-    font-size: 13px;
+    font-size: 15px;
     font-weight: 700;
 }
 
@@ -2595,7 +2628,7 @@ textarea:focus-visible {
 
 .reference-drawer summary {
     cursor: pointer;
-    font-size: 12px;
+    font-size: 14px;
     font-weight: 600;
 }
 
@@ -2604,7 +2637,7 @@ textarea:focus-visible {
     overflow: auto;
     white-space: pre-wrap;
     font: inherit;
-    font-size: 12px;
+    font-size: 14px;
     line-height: 1.65;
     margin: 8px 0 0;
     padding: 8px;
@@ -2613,7 +2646,7 @@ textarea:focus-visible {
 }
 
 .reference-drawer a {
-    font-size: 12px;
+    font-size: 14px;
     color: var(--primary);
     text-decoration: none;
 }
@@ -2625,7 +2658,7 @@ textarea:focus-visible {
 .guidance {
     margin: 0;
     white-space: pre-line;
-    font-size: 12px;
+    font-size: 14px;
     color: var(--text-muted);
     line-height: 1.6;
 }
@@ -2634,7 +2667,7 @@ textarea:focus-visible {
     margin: 0;
     padding-top: 10px;
     border-top: 1px solid var(--border-soft);
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-subtle);
 }
 
@@ -2645,7 +2678,7 @@ textarea:focus-visible {
     color: var(--danger-text);
     background: var(--danger-bg);
     border: 1px solid var(--danger-border);
-    font-size: 12px;
+    font-size: 14px;
     line-height: 1.6;
 }
 
@@ -2775,13 +2808,13 @@ textarea:focus-visible {
 
 .review-card .panel__title {
     margin: 0;
-    font-size: 15px;
+    font-size: 17px;
     font-weight: 700;
 }
 
 .review-card .id {
     font-family: ui-monospace, Consolas, monospace;
-    font-size: 11px;
+    font-size: 13px;
     color: var(--text-subtle);
     overflow-wrap: anywhere;
 }
@@ -2789,12 +2822,12 @@ textarea:focus-visible {
 .review-card .meta {
     margin: 0;
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: 13px;
 }
 
 .review-card .brief {
     margin: 4px 0;
-    font-size: 13px;
+    font-size: 14px;
     line-height: 1.6;
     overflow-wrap: anywhere;
 }
