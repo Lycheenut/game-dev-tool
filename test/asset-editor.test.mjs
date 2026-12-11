@@ -68,6 +68,28 @@ test('editor: add assets, reject duplicate IDs and stable-ID changes without tou
     assert.equal(await readFile(path.join(root, 'art/catalog.json'), 'utf8'), previous);
 });
 
+test('editor: save antigravity SVG and custom CLI routes, filter formats and hide disabled builtins', async (t) => {
+    const root = await fixture(t);
+    const state = await readEditor(root);
+    const saved = await saveEditor(root, assetChange(state, { format: 'svg', route: 'antigravity' }));
+    assert.equal(saved.catalog.assets[0].format, 'svg');
+    assert.equal(saved.catalog.assets[0].route, 'antigravity');
+    assert.equal((await readJson(path.join(root, 'art/catalog.json'))).assets[0].route, 'antigravity');
+
+    const customCli = {
+        id: 'custom-cli',
+        label: '自定义生图',
+        formats: ['image'],
+        executable: 'custom-bin',
+        buildInvocation: ({ outputPath }) => ({ args: [outputPath] })
+    };
+    const customSaved = await saveEditor(root, assetChange(saved, { format: 'image', route: 'custom-cli' }), { clis: [customCli] });
+    assert.equal(customSaved.catalog.assets[0].route, 'custom-cli');
+    await assert.rejects(saveEditor(root, assetChange(customSaved, { format: 'svg', route: 'custom-cli' }), { clis: [customCli] }), /不支持/);
+    const hiddenCodex = await readEditor(root, { builtins: { codex: false }, clis: [customCli] });
+    assert.equal(hiddenCodex.config.clis.some((entry) => entry.id === 'codex'), false);
+});
+
 test('editor: bad descriptions, sizes, sources, routes and chapters fail before writes', async (t) => {
     const root = await fixture(t);
     const state = await readEditor(root);

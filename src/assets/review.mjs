@@ -4,6 +4,7 @@ import { readProject, listJobs, jobDirectory, checkCurrent } from './pipeline.mj
 import { exportImage } from './images.mjs';
 import { createEditorMiddleware } from './editor.mjs';
 import { normalizeAssetOptions } from './options.mjs';
+import { resolveCliRegistry } from './generators.mjs';
 
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const statusLabels = { prepared: '待生产', running: '运行中', unknown: '结果待核对', failed: '技术失败', candidate: '待评审', approved: '已批准', rejected: '已退回' };
@@ -19,7 +20,8 @@ async function dataImage(root, job, edge, opts) {
 export async function renderReview(root, options = {}) {
     const { editable = false, ...rest } = options;
     const opts = normalizeAssetOptions(rest);
-    const project = await readProject(root, opts);
+    const registry = await resolveCliRegistry(root, opts);
+    const project = await readProject(root, { ...opts, registry });
     const jobs = await listJobs(root, opts);
     const labelFor = (id) => project.profiles[id]?.label ?? opts.profileLabels[id] ?? id;
     const thumbnails = new Map(await Promise.all(jobs.filter((job) => ['candidate', 'approved', 'rejected'].includes(job.status))
@@ -31,7 +33,7 @@ export async function renderReview(root, options = {}) {
         const previews = history.filter((entry) => ['candidate', 'approved', 'rejected'].includes(entry.status));
         const selected = previews[0];
         let stale = '';
-        if (selected ?? job) { try { await checkCurrent(root, selected ?? job, opts); } catch (error) { stale = error.message; } }
+        if (selected ?? job) { try { await checkCurrent(root, selected ?? job, { ...opts, registry }); } catch (error) { stale = error.message; } }
         const profile = project.profiles[asset.profile];
         const thumb = thumbnails.get(selected?.id);
         let small = '';
@@ -41,11 +43,13 @@ export async function renderReview(root, options = {}) {
                 small += `<figure><img src="${await dataImage(root, selected, edge, opts)}" width="${Math.round(selected.spec.canvas[0] * ratio)}" height="${Math.round(selected.spec.canvas[1] * ratio)}" alt="${escape(asset.name)} ${edge}px"><figcaption>长边 ${edge}px · 1:1</figcaption></figure>`;
             }
         }
+        const canCollect = Boolean(registry.getByAttemptProvider(job?.attempts.at(-1)?.provider)?.supportsCollect);
+        const canRun = Boolean(job && registry.supports(job.spec.route, job.spec.format ?? 'image'));
         const next = job?.status === 'candidate'
             ? `${opts.cliCommand} approve ${job.id} --reviewer "审核人姓名"`
-            : job?.status === 'unknown' && job.attempts.at(-1)?.provider === 'codex-cli' ? `${opts.cliCommand} collect ${job.id}`
+            : job?.status === 'unknown' && canCollect ? `${opts.cliCommand} collect ${job.id}`
             : job?.status === 'running' ? '运行中…'
-            : job?.status === 'prepared' && ['codex', 'svg'].includes(job.spec.route) ? `${opts.cliCommand} run ${job.id}` : `${opts.cliCommand} prepare ${asset.id}`;
+            : job?.status === 'prepared' && canRun ? `${opts.cliCommand} run ${job.id}` : `${opts.cliCommand} prepare ${asset.id}`;
         const gameBg = project.colors['surface-glass'] ?? project.colors.surface ?? Object.values(project.colors)[0] ?? '#ffffff';
         const effectiveStatus = (selected ?? job)?.status ?? 'unstarted';
         const hasIssue = Boolean(stale || job?.status === 'unknown' || selected?.report.errors.length);

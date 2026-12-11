@@ -17,10 +17,12 @@ import {
     listJobs,
     prepare,
     runCodex,
+    runAntigravity,
+    createCliGenerator,
     validateSvg
 } from '../src/assets/index.mjs';
 
-async function fixture(t, route = 'svg') {
+async function fixture(t, route = 'codex', format = 'svg') {
     const root = await mkdtemp(path.join(os.tmpdir(), 'game-dev-tool-workflow-'));
     t.after(async () => {
         assert.equal(path.dirname(path.resolve(root)), path.resolve(os.tmpdir()));
@@ -37,7 +39,7 @@ async function fixture(t, route = 'svg') {
         profiles: {
             ui: { style: 'interface', canvas: [128, 128], exports: [32, 64], background: 'opaque', prompt: '清晰几何形状' }
         },
-        assets: ['ui.first', 'ui.second'].map((id) => ({ id, name: id, profile: 'ui', route, source: 'docs/art.md', heading: '测试', brief: '蓝色面板' }))
+        assets: ['ui.first', 'ui.second'].map((id) => ({ id, name: id, profile: 'ui', format, route, source: 'docs/art.md', heading: '测试', brief: '蓝色面板' }))
     });
     return root;
 }
@@ -123,7 +125,7 @@ test('workbench: rejection lineage, approval and master are tied to exact versio
     await decision(workflow, firstResult.job, 'reject', { note: '边缘需要更圆润' });
     await assert.rejects(workflow.action(oldDecision), /状态已变化/);
     await assert.rejects(workflow.action(await generation(root, workflow, { route: 'vector' })), /请选择/);
-    const replacement = await workflow.action(await generation(root, workflow, { route: 'svg', parent: firstResult.job, correction: '边缘需要更圆润' }));
+    const replacement = await workflow.action(await generation(root, workflow, { format: 'svg', route: 'codex', parent: firstResult.job, correction: '边缘需要更圆润' }));
     await workflow.idle();
     assert.equal((await readJob(root, replacement.job)).spec.parent, firstResult.job);
     assert.equal((await readJob(root, firstResult.job)).status, 'rejected');
@@ -135,7 +137,7 @@ test('workbench: rejection lineage, approval and master are tied to exact versio
 });
 
 test('workbench: generation releases project lock, changing requirements keeps output but blocks stale approval', async (t) => {
-    const root = await fixture(t, 'codex');
+    const root = await fixture(t, 'codex', 'image');
     let unlock, started;
     const gate = new Promise((resolve) => { unlock = resolve; });
     const entered = new Promise((resolve) => { started = resolve; });
@@ -164,7 +166,7 @@ test('workbench: generation releases project lock, changing requirements keeps o
 });
 
 test('workbench: uncertain result is collected after restart without invoking Codex again', async (t) => {
-    const root = await fixture(t, 'codex');
+    const root = await fixture(t, 'codex', 'image');
     let calls = 0;
     const workflow = createAssetWorkflow(root, {
         run: (project, id, options) => runCodex(project, id, {
@@ -225,7 +227,7 @@ test('workbench: an older unresolved task blocks generation until explicitly end
 });
 
 test('SVG code generation: isolated delivery, original source archive and unsafe SVG rejection', async (t) => {
-    const root = await fixture(t, 'svg');
+    const root = await fixture(t, 'codex', 'svg');
     const workflow = createAssetWorkflow(root, {
         run: (project, id, options) => runCodex(project, id, {
             ...options,
@@ -255,7 +257,7 @@ test('SVG code generation: isolated delivery, original source archive and unsafe
 });
 
 test('workbench: promoting a production candidate to master does not invalidate the new master itself', async (t) => {
-    const root = await fixture(t, 'svg');
+    const root = await fixture(t, 'codex', 'svg');
     let count = 0;
     const workflow = createAssetWorkflow(root, {
         run: (project, id, options) => runCodex(project, id, {
@@ -306,4 +308,155 @@ test('workbench HTTP: workflow serves UI, fixed PNG routes and source attachment
     assert.match(source.headers.get('content-disposition'), /attachment/);
     assert.match(source.headers.get('content-type'), /text\/plain/);
     assert.match(await source.text(), /<svg/);
+});
+
+test('workbench: antigravity route generation, interrupted collect, archive and HTTP status', async (t) => {
+    const root = await fixture(t, 'antigravity', 'image');
+    const agyOk = async () => ({ authenticated: true, version: 'agy 1.5.28', cli: { command: 'unused', prefix: [] } });
+    const agyRunOutput = async (directory) => {
+        const file = path.join(directory, 'cli-output.png');
+        await writeFile(file, await sharp({ create: { width: 128, height: 128, channels: 4, background: '#63BDE6' } }).png().toBuffer());
+        await writeFile(path.join(directory, 'cli-events.jsonl'), JSON.stringify({
+            event: 'result',
+            result: {
+                conversation_id: 'conv-wf-1',
+                status: 'SUCCESS',
+                structured_output: { output_path: file, source_path: null, error: null },
+                usage: { total_tokens: 100 }
+            }
+        }) + '\n', 'utf8');
+    };
+    let calls = 0;
+    const workflow = createAssetWorkflow(root, {
+        status: async () => ({
+            authenticated: false,
+            error: 'no codex',
+            providers: {
+                codex: { authenticated: false, error: 'no codex', cli: { command: 'secret-codex-path' } },
+                antigravity: { authenticated: true, version: 'agy 1.5.28', cli: { command: 'secret-agy-path' } }
+            }
+        }),
+        run: (project, id, options) => runAntigravity(project, id, {
+            ...options,
+            status: agyOk,
+            execute: async ({ directory }) => {
+                calls++;
+                await agyRunOutput(directory);
+                if (calls === 1) throw new Error('connection interrupted');
+                return { code: 0 };
+            }
+        })
+    });
+    const first = await workflow.action(await generation(root, workflow));
+    await workflow.idle();
+    assert.equal((await readJob(root, first.job)).status, 'unknown');
+    await decision(workflow, first.job, 'collect');
+    assert.equal((await readJob(root, first.job)).status, 'candidate');
+    await decision(workflow, first.job, 'approve');
+    const approvedDir = path.join(root, 'art/approved/ui.first', first.job);
+    assert.ok(await readFile(path.join(approvedDir, 'cli-prompt.txt'), 'utf8'));
+    assert.ok(await readFile(path.join(approvedDir, 'cli-result.json'), 'utf8'));
+    assert.ok(await readFile(path.join(approvedDir, 'cli-events.jsonl'), 'utf8'));
+
+    const middleware = createEditorMiddleware(root, workflow);
+    const server = createServer((request, response) => middleware(request, response, () => { response.statusCode = 404; response.end(); }));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const statusPayload = await (await fetch(origin + '/dev/assets/api/status')).json();
+    assert.equal(statusPayload.providers.codex.authenticated, false);
+    assert.equal(statusPayload.providers.antigravity.authenticated, true);
+    assert.equal(statusPayload.providers.antigravity.version, 'agy 1.5.28');
+    assert.equal(Object.hasOwn(statusPayload.providers.codex, 'cli'), false);
+    assert.equal(Object.hasOwn(statusPayload.providers.antigravity, 'cli'), false);
+    const editorClient = await (await fetch(origin + '/dev/assets/editor.js')).text();
+    const workflowClient = await (await fetch(origin + '/dev/assets/workflow.js')).text();
+    assert.ok(editorClient.includes('name="format"'));
+    assert.ok(editorClient.includes('name="route"'));
+    assert.ok(editorClient.indexOf('name="format"') < editorClient.indexOf('name="route"'));
+    assert.ok(workflowClient.includes('文生图'));
+    assert.ok(workflowClient.includes('生成 SVG'));
+});
+
+test('workbench: antigravity SVG generation writes source.svg and serves source attachment', async (t) => {
+    const root = await fixture(t, 'antigravity', 'svg');
+    const workflow = createAssetWorkflow(root, {
+        run: (project, id, options) => runAntigravity(project, id, {
+            ...options,
+            status: cliStatus,
+            execute: async ({ directory, prompt }) => {
+                assert.match(prompt, /writing SVG code/);
+                assert.ok(!prompt.includes('generate_image'));
+                const file = path.join(directory, 'source.svg');
+                await writeFile(file, svg, 'utf8');
+                await writeFile(path.join(directory, 'cli-events.jsonl'), JSON.stringify({
+                    event: 'result',
+                    result: { conversation_id: 'agy-svg-1', status: 'SUCCESS', structured_output: { output_path: file, source_path: null, error: null } }
+                }) + '\n', 'utf8');
+                return { code: 0 };
+            }
+        })
+    });
+    const middleware = createEditorMiddleware(root, workflow);
+    const server = createServer((request, response) => middleware(request, response, () => { response.statusCode = 404; response.end(); }));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const result = await workflow.action(await generation(root, workflow));
+    await workflow.idle();
+    const job = await readJob(root, result.job);
+    assert.equal(job.provenance.provider, 'antigravity-svg');
+    const source = await fetch(origin + `/dev/assets/source?job=${result.job}`);
+    assert.equal(source.status, 200);
+    assert.match(await source.text(), /<svg/);
+});
+
+test('workbench: custom CLI from options and project config file runs end-to-end and filters formats', async (t) => {
+    const root = await fixture(t, 'image-only-cli', 'image');
+    const fakeCli = path.join(root, 'fake-custom-cli.mjs');
+    const pngBase64 = (await sharp({ create: { width: 128, height: 128, channels: 4, background: '#63BDE6' } }).png().toBuffer()).toString('base64');
+    await writeFile(fakeCli, `import { writeFileSync } from 'node:fs';\nwriteFileSync(process.argv[2], Buffer.from('${pngBase64}', 'base64'));\n`, 'utf8');
+    const configSource = `
+        export default {
+            defaultFormat: 'image',
+            defaultRoute: 'image-only-cli',
+            clis: [{
+                id: 'image-only-cli',
+                label: '自定义生图 CLI',
+                formats: ['image'],
+                executable: { command: ${JSON.stringify(process.execPath)}, prefix: [${JSON.stringify(fakeCli)}] },
+                buildInvocation: ({ outputPath, job }) => ({ args: [outputPath], promptText: job.prompt })
+            }]
+        };
+    `;
+    await writeFile(path.join(root, 'art/asset-tool.config.mjs'), configSource, 'utf8');
+    const editor = await readEditor(root);
+    assert.ok(editor.config.clis.some((entry) => entry.id === 'image-only-cli' && entry.label === '自定义生图 CLI'));
+    assert.equal(editor.config.defaultRoute, 'image-only-cli');
+
+    const extraCli = createCliGenerator({
+        id: 'extra-cli',
+        label: '代码注入 CLI',
+        formats: ['image'],
+        executable: { command: process.execPath, prefix: [fakeCli] },
+        buildInvocation: ({ outputPath, job }) => ({ args: [outputPath], promptText: job.prompt })
+    });
+    const workflow = createAssetWorkflow(root, { clis: [extraCli] });
+    const middleware = createEditorMiddleware({ root, clis: [extraCli] }, workflow);
+    const server = createServer((request, response) => middleware(request, response, () => { response.statusCode = 404; response.end(); }));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const editorState = await (await fetch(origin + '/dev/assets/api/editor')).json();
+    assert.ok(editorState.config.clis.some((entry) => entry.id === 'extra-cli'));
+    assert.deepEqual(editorState.config.supportedFormats, ['image', 'svg']);
+
+    await assert.rejects(workflow.action(await generation(root, workflow, { format: 'svg', route: 'image-only-cli' })), /生成工具/);
+    const created = await workflow.action(await generation(root, workflow, { format: 'image', route: 'image-only-cli' }));
+    await workflow.idle();
+    const job = await readJob(root, created.job);
+    assert.equal(job.status, 'candidate', job.error);
+    assert.equal(job.provenance.provider, 'image-only-cli-cli');
+    await decision(workflow, created.job, 'save');
+    assert.ok(await readFile(path.join(root, 'art/approved/ui.first', created.job, 'cli-prompt.txt'), 'utf8'));
 });

@@ -4,6 +4,7 @@ import { parseDocument } from 'yaml';
 import { digest, saveJson, validateProject, withLock, readJob, jobDirectory, localPath } from './pipeline.mjs';
 import { createAssetWorkflow } from './workflow.mjs';
 import { normalizeAssetOptions } from './options.mjs';
+import { resolveCliRegistry } from './generators.mjs';
 
 const styleFilePath = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '../../style.css');
 const fail = (message, status = 422) => Object.assign(new Error(message), { status });
@@ -43,8 +44,9 @@ async function sources(root, opts) {
 
 export async function readEditor(root, options = {}) {
     const opts = normalizeAssetOptions(options);
+    const registry = await resolveCliRegistry(root, opts);
     const { catalog, design, revision } = await readInputs(root, opts);
-    const colors = await validateProject(root, catalog, design);
+    const colors = await validateProject(root, catalog, design, { ...opts, registry });
     return {
         catalog,
         colors,
@@ -56,7 +58,11 @@ export async function readEditor(root, options = {}) {
             menuPath: opts.menuPath,
             menuLabel: opts.menuLabel,
             profileLabels: opts.profileLabels,
-            defaultSource: opts.defaultSource
+            defaultSource: opts.defaultSource,
+            clis: registry.describe(),
+            supportedFormats: registry.supportedFormats,
+            defaultFormat: registry.defaultFormat,
+            defaultRoute: registry.defaultRoute
         }
     };
 }
@@ -81,6 +87,7 @@ function updateColors(design, colors, previous) {
 
 export async function saveEditor(root, request, options = {}) {
     const opts = normalizeAssetOptions(options);
+    const registry = await resolveCliRegistry(root, opts);
     return withLock(root, async () => {
         const current = await readInputs(root, opts);
         if (request.revision !== current.revision) throw fail('文件已被其他页面或工具修改。请复制未保存的内容，再重新加载后保存。', 409);
@@ -93,9 +100,11 @@ export async function saveEditor(root, request, options = {}) {
             if (request.originalId != null && index < 0) throw fail('资产已不存在，请重新加载。', 409);
             if (index >= 0 && asset.id !== request.originalId) throw fail('已有资产的 ID 不可修改；请新增条目以保留历史关联。');
             if (!(await sources(root, opts)).some((source) => source.file === asset.source)) throw fail('设计来源须从项目允许的来源中选择。');
-            const allowed = ['id', 'name', 'profile', 'route', 'source', 'heading', 'brief', 'canvas'];
+            const allowed = ['id', 'name', 'profile', 'format', 'route', 'source', 'heading', 'brief', 'canvas'];
             if (Object.keys(asset).some((key) => !allowed.includes(key))) throw fail('资产包含不支持的字段。');
-            if (!['codex', 'svg'].includes(asset.route)) throw fail('请选择 Codex 生图或按描述生成 SVG；固定原型绘制已停用。');
+            const format = asset.format ?? 'image';
+            if (!['image', 'svg'].includes(format)) throw fail('请选择文生图或生成 SVG。');
+            if (!registry.supports(asset.route, format)) throw fail('所选工具不支持当前生成方式；固定原型绘制已停用。');
             if (index < 0) catalog.assets.push(asset); else catalog.assets[index] = asset;
         } else if (request.action === 'remove-asset') {
             const index = catalog.assets.findIndex((asset) => asset.id === request.id);
@@ -110,11 +119,11 @@ export async function saveEditor(root, request, options = {}) {
         } else if (request.action === 'save-colors') {
             design = updateColors(design, request.colors, await validateProject(root, catalog, design));
         } else throw fail('不支持的编辑操作。');
-        await validateProject(root, catalog, design);
+        await validateProject(root, catalog, design, { ...opts, registry });
         if (request.action === 'save-colors') {
             await writeFile(localPath(root, opts.designPath), design, 'utf8');
         } else await saveJson(localPath(root, opts.catalogPath), catalog);
-        return readEditor(root, opts);
+        return readEditor(root, { ...opts, registry });
     }, opts);
 }
 
@@ -179,8 +188,21 @@ export function createEditorMiddleware(rootOrOptions = {}, workflowArg) {
                 if (editorApi) return json(200, await readEditor(root, opts));
                 if (workflowApi) return json(200, await workflow.snapshot());
                 if (statusApi) {
-                    try { const { authenticated, version } = await workflow.status(); return json(200, { authenticated, version }); }
-                    catch (error) { return json(200, { authenticated: false, error: error.message }); }
+                    const sanitizeStatus = (entry) => ({
+                        authenticated: Boolean(entry?.authenticated),
+                        ...(entry?.version ? { version: entry.version } : {}),
+                        ...(entry?.error ? { error: entry.error } : {})
+                    });
+                    try {
+                        const result = await workflow.status();
+                        const payload = sanitizeStatus(result);
+                        if (result?.providers && typeof result.providers === 'object') {
+                            payload.providers = Object.fromEntries(
+                                Object.entries(result.providers).map(([key, value]) => [key, sanitizeStatus(value)])
+                            );
+                        }
+                        return json(200, payload);
+                    } catch (error) { return json(200, { authenticated: false, error: error.message }); }
                 }
                 if (image) {
                     const query = new URL(request.url, 'http://localhost').searchParams;
@@ -192,7 +214,7 @@ export function createEditorMiddleware(rootOrOptions = {}, workflowArg) {
                 if (source) {
                     const id = new URL(request.url, 'http://localhost').searchParams.get('job');
                     const job = await readJob(root, id, opts);
-                    if (!job.sha256 || job.spec.route !== 'svg') throw fail('此候选没有 SVG 源文件。', 404);
+                    if (!job.sha256 || job.spec.format !== 'svg') throw fail('此候选没有 SVG 源文件。', 404);
                     const bytes = await readFile(path.join(jobDirectory(root, id, opts), 'source.svg'));
                     response.setHeader('Content-Type', 'text/plain; charset=utf-8');
                     response.setHeader('Content-Disposition', `attachment; filename="${id}.svg"`);

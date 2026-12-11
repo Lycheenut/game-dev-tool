@@ -23,6 +23,14 @@ export function normalizeAssetOptions(raw = {}) {
         defaultSource: raw.defaultSource ?? '',
         comfySubfolder: raw.comfySubfolder ?? 'game-dev-tool',
         cliCommand: raw.cliCommand ?? 'npm run assets --',
-        projectName: raw.projectName ?? ''
+        projectName: raw.projectName ?? '',
+        configFile: raw.configFile === false ? false : (raw.configFile ?? 'art/asset-tool.config.mjs'),
+        requireConfigFile: Boolean(raw.requireConfigFile ?? (raw.configFile !== undefined && raw.configFile !== false)),
+        allowExternalConfig: Boolean(raw.allowExternalConfig),
+        builtins: raw.builtins && typeof raw.builtins === 'object' ? raw.builtins : null,
+        clis: Array.isArray(raw.clis) ? raw.clis : null,
+        defaultFormat: raw.defaultFormat ?? null,
+        defaultRoute: raw.defaultRoute ?? null,
+        registry: raw.registry ?? null
     };
 }

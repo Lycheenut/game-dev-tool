@@ -60,7 +60,14 @@ export async function withLock(root, action, options = {}) {
     finally { await lock.close(); await unlink(lockPath); }
 }
 
-export async function validateProject(root, catalog, design) {
+async function getRegistry(root, options = {}) {
+    if (options?.registry) return options.registry;
+    const { resolveCliRegistry } = await import('./generators.mjs');
+    return resolveCliRegistry(root, options);
+}
+
+export async function validateProject(root, catalog, design, options = {}) {
+    const registry = await getRegistry(root, options);
     if (catalog?.version !== 1 || !Array.isArray(catalog.assets) || !catalog.profiles || typeof catalog.profiles !== 'object') throw new Error('不支持的资产清单。');
     const frontMatter = design.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     if (!frontMatter) throw new Error('DESIGN.md 缺少 YAML token。');
@@ -88,7 +95,9 @@ export async function validateProject(root, catalog, design) {
         if (!validCanvas(asset.canvas ?? profile.canvas)) throw new Error(`无效画布：${asset.id}`);
         const canvas = asset.canvas ?? profile.canvas;
         if (profile.exports.some((edge) => Math.round(Math.min(...canvas) * edge / Math.max(...canvas)) < 1)) throw new Error(`画布过窄，最小导出图的短边不足 1px：${asset.id}`);
-        if (!['codex', 'svg'].includes(asset.route)) throw new Error(`无效生产路线：${asset.id}`);
+        const format = asset.format ?? 'image';
+        if (!['image', 'svg'].includes(format)) throw new Error(`无效生成方式：${asset.id}`);
+        if (!registry.supports(asset.route, format)) throw new Error(`无效生产路线：${asset.id}`);
         if (!hasText(asset.source)) throw new Error(`请选择设计来源：${asset.id}`);
         const source = await readFile(localPath(root, asset.source), 'utf8');
         if (asset.heading && !source.split(/\r?\n/).some((line) => line === `## ${asset.heading}` || line === `### ${asset.heading}`)) throw new Error(`设计来源中找不到标题：${asset.heading}`);
@@ -98,8 +107,9 @@ export async function validateProject(root, catalog, design) {
 
 export async function readProject(root, options = {}) {
     const opts = normalizeAssetOptions(options);
+    const registry = await getRegistry(root, opts);
     const catalog = await readJson(localPath(root, opts.catalogPath));
-    const colors = await validateProject(root, catalog, await readFile(localPath(root, opts.designPath), 'utf8'));
+    const colors = await validateProject(root, catalog, await readFile(localPath(root, opts.designPath), 'utf8'), { ...opts, registry });
     return { ...catalog, colors, masters: await readJson(localPath(root, opts.mastersPath), {}) };
 }
 
@@ -139,14 +149,17 @@ export async function checkCurrent(root, job, options = {}) {
 
 export async function prepare(root, assetId, options = {}) {
     const opts = normalizeAssetOptions(options);
-    const project = await readProject(root, opts);
+    const registry = await getRegistry(root, opts);
+    const project = await readProject(root, { ...opts, registry });
     const asset = project.assets.find((entry) => entry.id === assetId);
     if (!asset) throw new Error(`未知资产：${assetId}`);
     const profile = project.profiles[asset.profile];
     const stage = options.stage ?? 'explore';
     if (!['explore', 'production'].includes(stage)) throw new Error('stage 只能是 explore 或 production。');
+    const format = options.format ?? asset.format ?? 'image';
+    if (!['image', 'svg'].includes(format)) throw new Error('生成方式只能是 image 或 svg。');
     const route = options.route ?? asset.route;
-    if (!['codex', 'svg'].includes(route)) throw new Error('此资产不支持所选路线。');
+    if (!registry.supports(route, format)) throw new Error('所选工具不支持当前生成方式。');
     const parent = options.edit ? await readJob(root, options.edit, opts) : null;
     if (parent && (parent.spec.assetId !== assetId || !['candidate', 'approved', 'rejected'].includes(parent.status))) throw new Error('返修原图必须是同一资产的有效候选。');
     if ((options.mask || options.correction) && !parent) throw new Error('使用蒙版与修改要求时，需要选择参考原图。');
@@ -165,7 +178,7 @@ export async function prepare(root, assetId, options = {}) {
     const spec = {
         assetId, profile: asset.profile, style: profile.style,
         canvas: asset.canvas ?? profile.canvas, exports: profile.exports, background: profile.background,
-        route, model: null, stage, styleReference,
+        format, route, model: null, stage, styleReference,
         variant: options.variant ?? '1', colors: project.colors, brief: asset.brief,
         stylePrompt: profile.prompt, correction: options.correction ?? '', parent: parent?.id ?? null,
         references: references.map((ref, index) => ({ role: ref.role, sha256: digest(ref.bytes), file: `reference-${index}.png` })),
@@ -244,11 +257,11 @@ export async function decide(root, id, { reviewer, reject = false, note = '', ma
     if (job.spec.maskHash) {
         await writeFile(localPath(root, `${target}/mask.png`), await readFile(path.join(jobDirectory(root, id, opts), 'mask.png')));
     }
-    if (['codex-cli', 'codex-svg'].includes(job.provenance?.provider)) {
-        for (const file of ['cli-prompt.txt', 'cli-result.json', 'cli-events.jsonl', 'cli-stderr.log']) {
-            try { await writeFile(localPath(root, `${target}/${file}`), await readFile(path.join(jobDirectory(root, id, opts), file))); }
-            catch (error) { if (error.code !== 'ENOENT') throw error; }
-        }
+    const registry = await getRegistry(root, opts);
+    const generator = registry.getByProvenanceProvider(job.provenance?.provider);
+    for (const file of generator?.archiveFiles ?? []) {
+        try { await writeFile(localPath(root, `${target}/${file}`), await readFile(path.join(jobDirectory(root, id, opts), file))); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
     try {
         await writeFile(localPath(root, `${target}/source.svg`), await readFile(path.join(jobDirectory(root, id, opts), 'source.svg')));

@@ -24,8 +24,14 @@ import {
     collectComfy,
     runCodex,
     collectCodex,
+    runAntigravity,
+    collectAntigravity,
+    createCliGenerator,
+    resolveCliRegistry,
+    runCli,
     runBatch,
     executeCodex,
+    executeAntigravity,
     renderReview
 } from '../src/assets/index.mjs';
 
@@ -309,4 +315,175 @@ test('Codex process: UTF-8 prompt travels on stdin and output streams finish bef
     assert.equal(result.code, 0);
     assert.equal(JSON.parse(await readFile(path.join(root, 'cli-events.jsonl'), 'utf8')).input, prompt);
     assert.equal(await readFile(path.join(root, 'cli-stderr.log'), 'utf8'), 'diagnostic');
+});
+
+const agyStatus = async () => ({ authenticated: true, version: 'agy 1.5.28', cli: { command: 'unused', prefix: [] } });
+async function agyOutput(directory, options = {}) {
+    const file = path.join(directory, 'cli-output.png');
+    await writeFile(file, options.bytes ?? await picture());
+    const structured = { output_path: options.output ?? file, source_path: null, error: null };
+    await writeFile(path.join(directory, 'cli-events.jsonl'),
+        JSON.stringify({ event: 'init', conversation_id: 'agy-conv-1' }) + '\n'
+        + JSON.stringify({
+            event: 'result',
+            result: {
+                conversation_id: 'agy-conv-1',
+                status: 'SUCCESS',
+                response: JSON.stringify(structured),
+                structured_output: structured,
+                usage: { input_tokens: 200, output_tokens: 45, total_tokens: 245 }
+            }
+        }) + '\n', 'utf8');
+}
+
+test('Antigravity adapter: CLI contract, exact output collection and truthful model provenance', async (t) => {
+    const root = await fixture(t);
+    const job = await prepare(root, 'move.1.art', { route: 'antigravity' });
+    let calls = 0;
+    const options = {
+        status: agyStatus,
+        execute: async ({ directory, args, prompt }) => {
+            calls++;
+            assert.ok(args.includes('--output-format'));
+            assert.ok(args.includes('stream-json'));
+            assert.ok(args.includes('--json-schema'));
+            assert.ok(args.includes('--mode'));
+            assert.ok(args.includes('auto'));
+            assert.ok(args.includes('--sandbox'));
+            assert.ok(args.includes('--disable-slash-commands'));
+            assert.ok(args.includes('--print'));
+            assert.ok(!args.includes('--dangerously-skip-permissions'));
+            assert.equal(args[args.indexOf('--print') + 1], prompt);
+            assert.ok(prompt.includes('generate_image'));
+            assert.ok(prompt.includes(job.spec.brief));
+            await agyOutput(directory);
+            return { code: 0, timedOut: false };
+        }
+    };
+    const result = await runAntigravity(root, job.id, options);
+    assert.equal(result.provenance.provider, 'antigravity-cli');
+    assert.equal(result.provenance.model, null);
+    assert.equal(result.provenance.conversationId, 'agy-conv-1');
+    assert.equal(result.provenance.usage.total_tokens, 245);
+    assert.equal((await readJson(path.join(jobDirectory(root, job.id), 'cli-result.json'))).output_path, path.join(jobDirectory(root, job.id), 'cli-output.png'));
+    await assert.rejects(runAntigravity(root, job.id, options), /尚未提交/);
+    assert.equal(calls, 1);
+});
+
+test('Antigravity adapter: login failure does not consume a job, uncertain runs are never resubmitted', async (t) => {
+    const root = await fixture(t);
+    const job = await prepare(root, 'move.1.art', { route: 'antigravity' });
+    await assert.rejects(runAntigravity(root, job.id, { status: async () => ({ authenticated: false }) }), /Antigravity 登录/);
+    assert.equal((await readJob(root, job.id)).status, 'prepared');
+    let calls = 0;
+    const options = { status: agyStatus, execute: async () => { calls++; throw new Error('process disconnected'); } };
+    await assert.rejects(runAntigravity(root, job.id, options), /disconnected/);
+    assert.equal((await readJob(root, job.id)).status, 'unknown');
+    await assert.rejects(runAntigravity(root, job.id, options), /尚未提交/);
+    await agyOutput(jobDirectory(root, job.id));
+    assert.equal((await collectAntigravity(root, job.id)).status, 'candidate');
+    assert.equal(calls, 1);
+});
+
+test('Antigravity adapter: output outside the contracted task path is rejected', async (t) => {
+    const root = await fixture(t);
+    const job = await prepare(root, 'move.1.art', { route: 'antigravity' });
+    await assert.rejects(runAntigravity(root, job.id, {
+        status: agyStatus,
+        execute: async ({ directory }) => {
+            await agyOutput(directory, { output: path.join(root, 'unrelated.png') });
+            return { code: 0 };
+        }
+    }), /文件路径/);
+    assert.equal((await readJob(root, job.id)).status, 'unknown');
+});
+
+test('Antigravity edits: reference paths, mask attachment and protected pixels survive collection', async (t) => {
+    const root = await fixture(t);
+    const parent = await approved(t, root);
+    const maskFile = path.join(root, 'mask.png');
+    await writeFile(maskFile, await picture());
+    const job = await prepare(root, 'move.1.art', { route: 'antigravity', stage: 'production', styleReference: 'master', edit: parent.id, mask: maskFile });
+    const result = await runAntigravity(root, job.id, {
+        status: agyStatus,
+        execute: async ({ directory, prompt }) => {
+            assert.ok(prompt.includes(path.join(directory, 'reference-0.png')));
+            assert.ok(prompt.includes(path.join(directory, 'reference-1.png')));
+            assert.ok(prompt.includes(path.join(directory, 'mask.png')));
+            await agyOutput(directory, { bytes: await picture('#FF0000') });
+            return { code: 0 };
+        }
+    });
+    assert.equal(result.sha256, parent.sha256);
+});
+
+test('Antigravity process: UTF-8 prompt travels safely via argv and output streams finish before return', async (t) => {
+    const root = await fixture(t);
+    const script = path.join(root, 'fake-agy.mjs');
+    await writeFile(script, "process.stdout.write(JSON.stringify({event:'result',result:{status:'SUCCESS',arg:process.argv[3]}})+'\\n');process.stderr.write('diagnostic');", 'utf8');
+    const prompt = '彩铅图；literal $() `quotes` " & | < >';
+    const result = await executeAntigravity({ cli: { command: process.execPath, prefix: [script] }, directory: root, args: ['--print', prompt], timeoutMs: 5000 });
+    assert.equal(result.code, 0);
+    assert.equal(JSON.parse(await readFile(path.join(root, 'cli-events.jsonl'), 'utf8')).result.arg, prompt);
+    assert.equal(await readFile(path.join(root, 'cli-stderr.log'), 'utf8'), 'diagnostic');
+});
+
+test('Antigravity batches: runBatch accepts antigravity route jobs', async (t) => {
+    const root = await fixture(t);
+    const first = await prepare(root, 'move.1.art', { route: 'antigravity' });
+    const second = await prepare(root, 'move.2.art', { route: 'antigravity' });
+    const ran = [];
+    const results = await runBatch(root, [first.id, second.id], 2, {
+        run: async (project, id) => {
+            ran.push(id);
+            return importCandidate(project, id, await picture(), { provider: 'antigravity-cli', model: null });
+        }
+    });
+    assert.deepEqual(ran, [first.id, second.id]);
+    assert.equal(results.length, 2);
+});
+
+test('Custom CLI generator: minimal config, default collection, batch, archive and config file loading', async (t) => {
+    const root = await fixture(t);
+    const script = path.join(root, 'custom-runner.mjs');
+    const pngBase64 = (await picture()).toString('base64');
+    await writeFile(script, `import { writeFileSync } from 'node:fs';\nwriteFileSync(process.argv[2], Buffer.from('${pngBase64}', 'base64'));\n`, 'utf8');
+    await writeFile(path.join(root, 'art/asset-tool.config.mjs'), `
+        export default {
+            clis: [{
+                id: 'studio-cli',
+                label: '工作室 CLI',
+                formats: ['image'],
+                executable: { command: ${JSON.stringify(process.execPath)}, prefix: [${JSON.stringify(script)}] },
+                buildInvocation: ({ outputPath, job }) => ({ args: [outputPath], promptText: job.prompt })
+            }]
+        };
+    `, 'utf8');
+
+    const registry = await resolveCliRegistry(root);
+    assert.ok(registry.supports('studio-cli', 'image'));
+    assert.equal(registry.supports('studio-cli', 'svg'), false);
+    await assert.rejects(resolveCliRegistry(root, { configFile: 'missing.config.mjs' }), /未找到/);
+
+    const first = await prepare(root, 'move.1.art', { format: 'image', route: 'studio-cli' });
+    const ran = await runCli(root, first.id);
+    assert.equal(ran.status, 'candidate');
+    assert.equal(ran.provenance.provider, 'studio-cli-cli');
+    await decide(root, first.id, { reviewer: 'tester' });
+    assert.ok(await readFile(path.join(root, 'art/approved/move.1.art', first.id, 'cli-prompt.txt'), 'utf8'));
+
+    const second = await prepare(root, 'move.2.art', { format: 'image', route: 'studio-cli' });
+    const batched = await runBatch(root, [second.id], 1);
+    assert.equal(batched[0].status, 'candidate');
+
+    const badGenerator = createCliGenerator({
+        id: 'bad-path-cli',
+        label: '越界路径 CLI',
+        formats: ['image'],
+        executable: { command: process.execPath, prefix: [script] },
+        buildInvocation: ({ outputPath }) => ({ args: [outputPath] }),
+        collect: async () => ({ outputPath: path.join(root, 'outside.png'), sourcePath: null })
+    });
+    const third = await prepare(root, 'move.1.art', { variant: 'bad', format: 'image', route: 'bad-path-cli', clis: [badGenerator] });
+    await assert.rejects(runCli(root, third.id, { clis: [badGenerator] }), /文件路径/);
 });

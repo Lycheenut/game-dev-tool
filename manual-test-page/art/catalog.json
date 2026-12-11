@@ -14,7 +14,8 @@
       "id": "item.sample",
       "name": "Sample Icon",
       "profile": "item",
-      "route": "svg",
+      "format": "svg",
+      "route": "codex",
       "source": "DESIGN.md",
       "heading": "Sample Design System",
       "brief": "A simple geometric sample badge."

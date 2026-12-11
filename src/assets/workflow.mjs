@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { readProject, listJobs, readJob, saveJob, prepare, decide, checkCurrent, withLock, digest, readJson, jobDirectory, localPath } from './pipeline.mjs';
-import { runCodex, collectCodex, codexStatus } from './codex.mjs';
+import { resolveCliRegistry, runCli, collectCli, allCliStatus } from './generators.mjs';
 import { exportImage } from './images.mjs';
 import { normalizeAssetOptions } from './options.mjs';
+
+export { runCli, collectCli };
 
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
 const alive = (pid) => {
@@ -14,8 +16,11 @@ const alive = (pid) => {
 const revision = (job) => digest(JSON.stringify(job));
 export const imageUrl = (id, edge = 'preview', basePath = '/dev/assets') => `${basePath}/image?job=${encodeURIComponent(id)}&edge=${edge}`;
 
-export function createAssetWorkflow(root, { run = runCodex, status = codexStatus, ...rest } = {}) {
+export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}) {
     const opts = normalizeAssetOptions(rest);
+    const runner = run ?? ((r, id, options) => runCli(r, id, options));
+    const collector = collect ?? ((r, id, options) => collectCli(r, id, options));
+    const inspectStatus = status ?? (() => allCliStatus(root, opts));
     const active = new Set();
     let queue = Promise.resolve();
     const isActive = (job) => active.has(job.id) || (['queued', 'running'].includes(job.status)
@@ -33,16 +38,19 @@ export function createAssetWorkflow(root, { run = runCodex, status = codexStatus
     }
 
     async function snapshot() {
-        const project = await readProject(root, opts);
+        const registry = await resolveCliRegistry(root, opts);
+        const project = await readProject(root, { ...opts, registry });
         const jobs = await Promise.all((await listJobs(root, opts)).map(async (job) => {
             let stale = '';
-            try { await checkCurrent(root, job, opts); } catch (error) { stale = error.message; }
+            try { await checkCurrent(root, job, { ...opts, registry }); } catch (error) { stale = error.message; }
             const running = isActive(job);
+            const collectable = Boolean(registry.getByAttemptProvider(job.attempts.at(-1)?.provider)?.supportsCollect);
             return {
                 ...job,
                 revision: revision(job),
                 stale,
                 active: running,
+                collectable,
                 displayStatus: ['queued', 'running'].includes(job.status) && !running ? 'unknown' : job.status,
                 preview: job.sha256 ? imageUrl(job.id, 'preview', opts.basePath) : null
             };
@@ -68,7 +76,7 @@ export function createAssetWorkflow(root, { run = runCodex, status = codexStatus
         active.add(job.id);
         queue = queue.then(async () => {
             try {
-                await run(root, job.id, { transaction, ...opts });
+                await runner(root, job.id, { transaction, ...opts });
             } catch (error) {
                 await transaction(async () => {
                     const current = await readJob(root, job.id, opts);
@@ -91,11 +99,17 @@ export function createAssetWorkflow(root, { run = runCodex, status = codexStatus
                 const history = jobs.filter((entry) => entry.spec.assetId === body.assetId);
                 if (history.some((entry) => isActive(entry))) throw fail('该资产已有任务排队或运行中。');
                 if (history.some((entry) => ['running', 'queued', 'unknown'].includes(entry.status))) throw fail('先收集或确认结束结果待核对的任务，再生成新候选。');
+                const registry = await resolveCliRegistry(root, opts);
                 const asset = JSON.parse(catalog).assets.find((entry) => entry.id === body.assetId);
+                const format = body.format ?? asset?.format ?? 'image';
                 const route = body.route ?? asset?.route;
-                if (!['codex', 'svg'].includes(route)) throw fail('请选择 Codex 生图或按描述生成 SVG。', 422);
+                if (!['image', 'svg'].includes(format) || !registry.supports(route, format)) {
+                    throw fail('请选择受支持的生成方式与生成工具。', 422);
+                }
                 const prepared = await prepare(root, body.assetId, {
                     ...opts,
+                    registry,
+                    format,
                     route,
                     stage: body.stage ?? 'production',
                     styleReference: body.styleReference,
@@ -117,7 +131,7 @@ export function createAssetWorkflow(root, { run = runCodex, status = codexStatus
             if (isActive(job)) throw fail('任务仍在运行，完成后才能操作。');
             if (body.action === 'collect') {
                 if (!['running', 'unknown'].includes(job.status)) throw fail('此任务没有待收集的结果。');
-                await collectCodex(root, job.id, { allowStale: true, ...opts });
+                await collector(root, job.id, { allowStale: true, ...opts });
             } else if (body.action === 'dismiss') {
                 if (!['queued', 'running', 'unknown'].includes(job.status) || body.confirmed !== true) throw fail('请先核对已有输出，并确认结束此次任务。');
                 job.status = 'failed';
@@ -140,5 +154,5 @@ export function createAssetWorkflow(root, { run = runCodex, status = codexStatus
         return readFile(path.join(jobDirectory(root, id, opts), `${edge}.png`));
     }
 
-    return { snapshot, action, image, status, idle: () => queue };
+    return { snapshot, action, image, status: inspectStatus, idle: () => queue };
 }

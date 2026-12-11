@@ -1,7 +1,7 @@
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 export const stateLabels = { all: '全部', ready: '待生成', running: '生成中', review: '待选择', approved: '已保存', issue: '需处理' };
 const jobLabels = { prepared: '待生成', queued: '排队中', running: '生成中', candidate: '候选', approved: '已保存', rejected: '历史退回', unknown: '结果待核对', failed: '技术失败' };
-const routes = { codex: 'Codex CLI 生图', svg: '按描述生成 SVG' };
+const formatLabels = { image: '文生图', svg: '生成 SVG' };
 const backdrops = [
     ['checker', '棋盘'],
     ['white', '白底'],
@@ -15,7 +15,7 @@ const options = (items, value) => items.map(([id, name]) => `<option value="${es
 export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, onRequestRefine, beforeGenerate, canSaveVersion, notify, confirm: confirmFn }) {
     const normalizedBase = basePath.replace(/\/$/, '');
     const imageUrl = (job, edge) => `${normalizedBase}/image?job=${encodeURIComponent(job.id)}&edge=${edge}`;
-    let state = { jobs: [], states: {}, masters: {}, published: {} }, asset, busy = false, cli = null, lastSnapshot = '';
+    let state = { jobs: [], states: {}, masters: {}, published: {} }, asset, busy = false, cli = null, lastSnapshot = '', activeRoute = 'codex';
     const drafts = new Map();
     const stagePanel = document.querySelector('#workflow-panel');
     const genPanel = document.querySelector('#generation-panel');
@@ -30,21 +30,42 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
     };
     const jobsFor = (id) => state.jobs.filter((job) => job.spec.assetId === id).reverse();
 
+    const cliMeta = (id) => (getData()?.config?.clis ?? []).find((entry) => entry.id === id);
+
+    function setActiveRoute(route) {
+        if (route) activeRoute = route;
+        updateCliPill();
+    }
+
     function updateCliPill() {
         if (!cliPill) return;
+        const meta = cliMeta(activeRoute);
+        if (meta && !meta.hasStatus) {
+            cliPill.hidden = true;
+            return;
+        }
         cliPill.hidden = false;
-        if (!cli) {
+        const info = cli ? (cli.providers?.[activeRoute] ?? (activeRoute === 'codex' ? cli : null)) : null;
+        const name = meta?.label ?? activeRoute;
+        const labels = meta?.statusLabels ?? {
+            checking: `检查 ${name}…`,
+            ready: `${name} 就绪`,
+            unready: `${name} 未就绪`,
+            readyHint: `${name} 可用`,
+            unreadyHint: `请先完成本机 ${name} 登录`
+        };
+        if (!info) {
             cliPill.className = 'cli-pill';
-            cliPill.textContent = '检查 Codex…';
-            cliPill.title = '点击重新检查 Codex CLI 状态';
-        } else if (cli.authenticated) {
+            cliPill.textContent = labels.checking;
+            cliPill.title = `点击重新检查 ${name} 状态`;
+        } else if (info.authenticated) {
             cliPill.className = 'cli-pill cli-pill--ok';
-            cliPill.textContent = 'Codex 就绪';
-            cliPill.title = `${cli.version} · ChatGPT 登录可用（点击重新检查）`;
+            cliPill.textContent = labels.ready;
+            cliPill.title = `${info.version ? `${info.version} · ` : ''}${labels.readyHint}（点击重新检查）`;
         } else {
             cliPill.className = 'cli-pill cli-pill--warn';
-            cliPill.textContent = 'Codex 未就绪';
-            cliPill.title = `${cli.error ?? '请先完成本机 Codex 的 ChatGPT 登录'}（点击重新检查）`;
+            cliPill.textContent = labels.unready;
+            cliPill.title = `${info.error ?? labels.unreadyHint}（点击重新检查）`;
         }
         cliPill.onclick = inspectCli;
     }
@@ -99,7 +120,7 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
     function history(job) {
         const hasStyleRef = job.spec.references.some((reference) => reference.role === 'style-reference');
         return `<details class="job-record"><summary>${escape(job.name)} · ${escape(jobLabels[job.displayStatus])} · ${escape(job.createdAt)}</summary>
-            <p class="job-id">${escape(job.id)}</p><p>方式：${escape(routes[job.spec.route] ?? job.spec.route)} · ${job.spec.stage === 'production' ? '交付候选' : '视觉探索'}</p>
+            <p class="job-id">${escape(job.id)}</p><p>方式：${escape(formatLabels[job.spec.format ?? 'image'] ?? job.spec.format)} · ${escape(cliMeta(job.spec.route)?.label ?? job.spec.route)} · ${job.spec.stage === 'production' ? '交付候选' : '视觉探索'}</p>
             ${hasStyleRef ? '<p>风格参考：已附加参考快照</p>' : ''}
             ${job.approval ? `<p>${job.status === 'approved' ? '保存时间' : '历史处理时间'}：${escape(job.approval.at)}</p>${job.approval.note ? `<p>${escape(job.approval.note)}</p>` : ''}` : ''}
             ${job.stale ? `<p class="error">${escape(job.stale)}</p>` : ''}
@@ -111,6 +132,7 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
 
     function render(nextAsset) {
         asset = nextAsset;
+        if (asset?.route) activeRoute = asset.route;
         updateCliPill();
         if (!asset) {
             stagePanel.innerHTML = '';
@@ -157,7 +179,7 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
                         </div>
                         <div class="stage-toolbar__right">
                             <button type="button" class="button button--ghost button--sm" id="toggle-sizes" aria-pressed="${Boolean(draft.sizesOpen)}">1:1 尺寸</button>
-                            ${selected.spec.route === 'svg' ? `<a class="button button--ghost button--sm" href="${normalizedBase}/source?job=${encodeURIComponent(selected.id)}">下载 SVG</a>` : ''}
+                            ${selected.spec.format === 'svg' ? `<a class="button button--ghost button--sm" href="${normalizedBase}/source?job=${encodeURIComponent(selected.id)}">下载 SVG</a>` : ''}
                         </div>
                     </div>` : ''}
                 </div>
@@ -185,7 +207,7 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
                 ${!selected.active && ['unknown', 'running', 'queued'].includes(selected.status) ? `<div class="callout callout--danger">
                     <p>任务中断，请尝试收集结果或结束任务。</p>
                     <div class="dev-menu__actions">
-                        ${selected.attempts.at(-1)?.provider === 'codex-cli' ? '<button class="button button--sm" type="button" id="collect-result">收集已有结果</button>' : ''}
+                        ${selected.collectable ? '<button class="button button--sm" type="button" id="collect-result">收集已有结果</button>' : ''}
                         <button class="button button--danger button--sm" type="button" id="dismiss-job">结束此次任务</button>
                     </div>
                 </div>` : ''}` : ''}
@@ -294,5 +316,5 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
         }
     }
 
-    return { refresh, inspectCli, render, stateFor: (id) => state.states[id], jobsFor, get state() { return state; }, get busy() { return busy; } };
+    return { refresh, inspectCli, setActiveRoute, render, stateFor: (id) => state.states[id], jobsFor, get state() { return state; }, get busy() { return busy; } };
 }
