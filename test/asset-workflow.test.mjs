@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, access } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,13 +16,14 @@ import {
     jobDirectory,
     listJobs,
     prepare,
+    release,
     runCodex,
     runAntigravity,
     createCliGenerator,
     validateSvg
 } from '../src/assets/index.mjs';
 
-async function fixture(t, route = 'codex', format = 'svg') {
+async function fixture(t, format = 'svg') {
     const root = await mkdtemp(path.join(os.tmpdir(), 'game-dev-tool-workflow-'));
     t.after(async () => {
         assert.equal(path.dirname(path.resolve(root)), path.resolve(os.tmpdir()));
@@ -39,7 +40,7 @@ async function fixture(t, route = 'codex', format = 'svg') {
         profiles: {
             ui: { style: 'interface', canvas: [128, 128], exports: [32, 64], background: 'opaque', prompt: '清晰几何形状' }
         },
-        assets: ['ui.first', 'ui.second'].map((id) => ({ id, name: id, profile: 'ui', format, route, source: 'docs/art.md', heading: '测试', brief: '蓝色面板' }))
+        assets: ['ui.first', 'ui.second'].map((id) => ({ id, name: id, profile: 'ui', format, source: 'docs/art.md', heading: '测试', brief: '蓝色面板' }))
     });
     return root;
 }
@@ -137,7 +138,7 @@ test('workbench: rejection lineage, approval and master are tied to exact versio
 });
 
 test('workbench: generation releases project lock, changing requirements keeps output but blocks stale approval', async (t) => {
-    const root = await fixture(t, 'codex', 'image');
+    const root = await fixture(t, 'image');
     let unlock, started;
     const gate = new Promise((resolve) => { unlock = resolve; });
     const entered = new Promise((resolve) => { started = resolve; });
@@ -166,7 +167,7 @@ test('workbench: generation releases project lock, changing requirements keeps o
 });
 
 test('workbench: uncertain result is collected after restart without invoking Codex again', async (t) => {
-    const root = await fixture(t, 'codex', 'image');
+    const root = await fixture(t, 'image');
     let calls = 0;
     const workflow = createAssetWorkflow(root, {
         run: (project, id, options) => runCodex(project, id, {
@@ -227,7 +228,7 @@ test('workbench: an older unresolved task blocks generation until explicitly end
 });
 
 test('SVG code generation: isolated delivery, original source archive and unsafe SVG rejection', async (t) => {
-    const root = await fixture(t, 'codex', 'svg');
+    const root = await fixture(t, 'svg');
     const workflow = createAssetWorkflow(root, {
         run: (project, id, options) => runCodex(project, id, {
             ...options,
@@ -257,7 +258,7 @@ test('SVG code generation: isolated delivery, original source archive and unsafe
 });
 
 test('workbench: promoting a production candidate to master does not invalidate the new master itself', async (t) => {
-    const root = await fixture(t, 'codex', 'svg');
+    const root = await fixture(t, 'svg');
     let count = 0;
     const workflow = createAssetWorkflow(root, {
         run: (project, id, options) => runCodex(project, id, {
@@ -311,7 +312,7 @@ test('workbench HTTP: workflow serves UI, fixed PNG routes and source attachment
 });
 
 test('workbench: antigravity route generation, interrupted collect, archive and HTTP status', async (t) => {
-    const root = await fixture(t, 'antigravity', 'image');
+    const root = await fixture(t, 'image');
     const agyOk = async () => ({ authenticated: true, version: 'agy 1.5.28', cli: { command: 'unused', prefix: [] } });
     const agyRunOutput = async (directory) => {
         const file = path.join(directory, 'cli-output.png');
@@ -347,7 +348,7 @@ test('workbench: antigravity route generation, interrupted collect, archive and 
             }
         })
     });
-    const first = await workflow.action(await generation(root, workflow));
+    const first = await workflow.action(await generation(root, workflow, { route: 'antigravity' }));
     await workflow.idle();
     assert.equal((await readJob(root, first.job)).status, 'unknown');
     await decision(workflow, first.job, 'collect');
@@ -369,17 +370,34 @@ test('workbench: antigravity route generation, interrupted collect, archive and 
     assert.equal(statusPayload.providers.antigravity.version, 'agy 1.5.28');
     assert.equal(Object.hasOwn(statusPayload.providers.codex, 'cli'), false);
     assert.equal(Object.hasOwn(statusPayload.providers.antigravity, 'cli'), false);
+    const editorPage = await (await fetch(origin + '/dev/assets')).text();
     const editorClient = await (await fetch(origin + '/dev/assets/editor.js')).text();
     const workflowClient = await (await fetch(origin + '/dev/assets/workflow.js')).text();
+    assert.equal(editorPage.includes('id="cli-pill"'), false);
+    assert.ok(editorClient.includes('图像类型'));
     assert.ok(editorClient.includes('name="format"'));
-    assert.ok(editorClient.includes('name="route"'));
-    assert.ok(editorClient.indexOf('name="format"') < editorClient.indexOf('name="route"'));
-    assert.ok(workflowClient.includes('文生图'));
-    assert.ok(workflowClient.includes('生成 SVG'));
+    assert.ok(editorClient.includes('位图（文生图）'));
+    assert.ok(editorClient.includes('矢量图（SVG）'));
+    assert.equal(editorClient.includes('name="route"'), false);
+    assert.equal(editorClient.includes('<details class="style-callout__details">'), false);
+    assert.equal(editorClient.includes('<details class="inspector-section'), false);
+    assert.ok(workflowClient.includes('id="cli-pill"'));
+    assert.ok(workflowClient.includes('生成工具'));
+    assert.ok(workflowClient.includes('name="route"'));
+    assert.ok(workflowClient.includes('位图（文生图）'));
+    assert.ok(workflowClient.includes('矢量图（SVG）'));
+    assert.equal(workflowClient.includes('评审与任务记录'), false);
+    assert.equal(workflowClient.includes('workflow-history'), false);
+    assert.equal(workflowClient.includes('candidate-grid'), false);
+    assert.ok(workflowClient.includes('candidate-list'));
+    assert.ok(workflowClient.includes('candidate-item'));
+    assert.ok(workflowClient.includes('需求快照'));
+    assert.ok(workflowClient.includes('data-delete-job'));
+    assert.ok(workflowClient.includes("action: 'delete'"));
 });
 
 test('workbench: antigravity SVG generation writes source.svg and serves source attachment', async (t) => {
-    const root = await fixture(t, 'antigravity', 'svg');
+    const root = await fixture(t, 'svg');
     const workflow = createAssetWorkflow(root, {
         run: (project, id, options) => runAntigravity(project, id, {
             ...options,
@@ -402,7 +420,7 @@ test('workbench: antigravity SVG generation writes source.svg and serves source 
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
     const origin = `http://127.0.0.1:${server.address().port}`;
-    const result = await workflow.action(await generation(root, workflow));
+    const result = await workflow.action(await generation(root, workflow, { route: 'antigravity' }));
     await workflow.idle();
     const job = await readJob(root, result.job);
     assert.equal(job.provenance.provider, 'antigravity-svg');
@@ -412,7 +430,7 @@ test('workbench: antigravity SVG generation writes source.svg and serves source 
 });
 
 test('workbench: custom CLI from options and project config file runs end-to-end and filters formats', async (t) => {
-    const root = await fixture(t, 'image-only-cli', 'image');
+    const root = await fixture(t, 'image');
     const fakeCli = path.join(root, 'fake-custom-cli.mjs');
     const pngBase64 = (await sharp({ create: { width: 128, height: 128, channels: 4, background: '#63BDE6' } }).png().toBuffer()).toString('base64');
     await writeFile(fakeCli, `import { writeFileSync } from 'node:fs';\nwriteFileSync(process.argv[2], Buffer.from('${pngBase64}', 'base64'));\n`, 'utf8');
@@ -452,11 +470,50 @@ test('workbench: custom CLI from options and project config file runs end-to-end
     assert.deepEqual(editorState.config.supportedFormats, ['image', 'svg']);
 
     await assert.rejects(workflow.action(await generation(root, workflow, { format: 'svg', route: 'image-only-cli' })), /生成工具/);
-    const created = await workflow.action(await generation(root, workflow, { format: 'image', route: 'image-only-cli' }));
+    // Omitting route uses defaultRoute ('image-only-cli') from art/asset-tool.config.mjs.
+    const created = await workflow.action(await generation(root, workflow, { format: 'image' }));
     await workflow.idle();
     const job = await readJob(root, created.job);
     assert.equal(job.status, 'candidate', job.error);
     assert.equal(job.provenance.provider, 'image-only-cli-cli');
     await decision(workflow, created.job, 'save');
     assert.ok(await readFile(path.join(root, 'art/approved/ui.first', created.job, 'cli-prompt.txt'), 'utf8'));
+});
+
+test('workbench: deleting past candidates enforces confirmation, protects active/master/published versions and cleans approved archives', async (t) => {
+    const root = await fixture(t, 'svg');
+    const workflow = createAssetWorkflow(root, { run: svgRunner });
+    const cand1 = await workflow.action(await generation(root, workflow)); await workflow.idle();
+    const cand2 = await workflow.action(await generation(root, workflow, { stage: 'production' })); await workflow.idle();
+    const cand3 = await workflow.action(await generation(root, workflow, { stage: 'production' })); await workflow.idle();
+    const cand4 = await workflow.action(await generation(root, workflow)); await workflow.idle();
+
+    await decision(workflow, cand2.job, 'save');
+    await decision(workflow, cand3.job, 'save');
+    await release(root, 'v1', [cand3.job], 'test-reviewer');
+    await decision(workflow, cand4.job, 'save', { master: true });
+
+    const snap = await workflow.snapshot();
+    const byId = Object.fromEntries(snap.jobs.map((entry) => [entry.id, entry]));
+    assert.equal(byId[cand1.job].deletable, true);
+    assert.equal(byId[cand2.job].deletable, true);
+    assert.equal(byId[cand3.job].isPublished, true);
+    assert.equal(byId[cand3.job].deletable, false);
+    assert.equal(byId[cand4.job].isMaster, true);
+    assert.equal(byId[cand4.job].deletable, false);
+
+    await assert.rejects(workflow.action({ action: 'delete', job: cand1.job, revision: byId[cand1.job].revision }), /确认删除/);
+    await assert.rejects(workflow.action({ action: 'delete', job: cand1.job, revision: 'old', confirmed: true }), /状态已变化/);
+    await assert.rejects(workflow.action({ action: 'delete', job: cand3.job, revision: byId[cand3.job].revision, confirmed: true }), /已发布/);
+    await assert.rejects(workflow.action({ action: 'delete', job: cand4.job, revision: byId[cand4.job].revision, confirmed: true }), /风格参考/);
+
+    await workflow.action({ action: 'delete', job: cand1.job, revision: byId[cand1.job].revision, confirmed: true });
+    await workflow.action({ action: 'delete', job: cand2.job, revision: byId[cand2.job].revision, confirmed: true });
+
+    await assert.rejects(access(jobDirectory(root, cand1.job)), { code: 'ENOENT' });
+    await assert.rejects(access(jobDirectory(root, cand2.job)), { code: 'ENOENT' });
+    await assert.rejects(access(path.join(root, 'art/approved/ui.first', cand2.job)), { code: 'ENOENT' });
+
+    const after = await workflow.snapshot();
+    assert.deepEqual(after.jobs.map((entry) => entry.id), [cand3.job, cand4.job]);
 });

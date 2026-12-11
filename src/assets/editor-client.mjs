@@ -4,7 +4,7 @@ const $ = (selector) => document.querySelector(selector);
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const basePath = (document.documentElement.dataset.basePath || '/dev/assets').replace(/\/$/, '');
 const options = (values, selected) => Object.entries(values).map(([value, label]) => `<option value="${escape(value)}" ${value === selected ? 'selected' : ''}>${escape(label)}</option>`).join('');
-const formatLabels = { image: '文生图', svg: '生成 SVG' };
+const formatLabels = { image: '位图（文生图）', svg: '矢量图（SVG）' };
 const parameters = new URLSearchParams(location.search);
 let tab = ['assets', 'profiles', 'colors'].includes(parameters.get('tab')) ? parameters.get('tab') : 'assets';
 let selected = parameters.get('asset') ?? parameters.get('profile');
@@ -279,11 +279,9 @@ function dimensions(prefix, canvas) {
 
 function assetForm(asset, existing) {
     const profile = data.catalog.profiles[asset.profile];
-    const openAdvanced = !existing || Boolean(asset.canvas);
     const supportedFormats = data.config?.supportedFormats ?? ['image', 'svg'];
-    const currentFormat = supportedFormats.includes(asset.format ?? 'image') ? (asset.format ?? 'image') : supportedFormats[0];
-    const matchingClis = (data.config?.clis ?? []).filter((entry) => entry.formats.includes(currentFormat));
-    const currentRoute = matchingClis.some((entry) => entry.id === asset.route) ? asset.route : (matchingClis[0]?.id ?? '');
+    const currentFormat = asset.format ?? data.config?.defaultFormat ?? 'image';
+    const formatChoices = supportedFormats.includes(currentFormat) ? supportedFormats : [...supportedFormats, currentFormat];
     return `
     <form id="form" class="inspector-form">
         <fieldset class="inspector-form__body">
@@ -291,26 +289,28 @@ function assetForm(asset, existing) {
             <div class="fields">
                 ${!existing ? `<label class="dev-field wide">资产 ID<input class="setup-field__input" name="id" required pattern="[a-z0-9]+([.\\-][a-z0-9]+)*" value="${escape(asset.id)}" placeholder="如 item.potion" title="小写字母、数字、点或连字符"></label>` : `<input type="hidden" name="id" value="${escape(asset.id)}">`}
                 <label class="dev-field wide">名称<input class="setup-field__input" name="name" required value="${escape(asset.name)}" placeholder="回复药瓶"></label>
-                <label class="dev-field wide">资产类别<select class="setup-field__input" name="profile">${options(Object.fromEntries(Object.keys(data.catalog.profiles).map((key) => [key, labelFor(key)])), asset.profile)}</select></label>
-                <label class="dev-field">生成方式<select class="setup-field__input" name="format">${options(Object.fromEntries(supportedFormats.map((key) => [key, formatLabels[key] ?? key])), currentFormat)}</select></label>
-                <label class="dev-field">生成工具<select class="setup-field__input" name="route">${options(Object.fromEntries(matchingClis.map((entry) => [entry.id, entry.label])), currentRoute)}</select></label>
+                <label class="dev-field">资产类别<select class="setup-field__input" name="profile">${options(Object.fromEntries(Object.keys(data.catalog.profiles).map((key) => [key, labelFor(key)])), asset.profile)}</select></label>
+                <label class="dev-field">图像类型<select class="setup-field__input" name="format">${options(Object.fromEntries(formatChoices.map((key) => [key, formatLabels[key] ?? key])), currentFormat)}</select></label>
                 <label class="dev-field wide">详细画面描述<textarea class="setup-field__input" name="brief" required rows="7" placeholder="描述主体、构图、材质与风格…">${escape(asset.brief)}</textarea></label>
                 <div class="style-callout wide">
                     <div class="style-callout__head">
                         <a id="edit-profile" class="style-callout__link"></a>
                         <span class="style-callout__spec" id="profile-spec"></span>
                     </div>
-                    <details class="style-callout__details"><summary>查看共同风格提示词</summary><p id="profile-summary"></p></details>
+                    <div class="style-callout__body">
+                        <span class="style-callout__label">共同风格提示词</span>
+                        <p id="profile-summary"></p>
+                    </div>
                 </div>
-                <details class="inspector-section wide" ${openAdvanced ? 'open' : ''}>
-                    <summary>来源追溯与画布覆盖</summary>
+                <section class="inspector-section wide">
+                    <h3 class="inspector-section__title">来源追溯与画布覆盖</h3>
                     <div class="fields inspector-section__grid">
                         <label class="dev-field">设计来源<select class="setup-field__input" name="source">${options(Object.fromEntries(data.sources.map((entry) => [entry.file, entry.file])), asset.source)}</select></label>
                         <label class="dev-field">来源章节（可选）<input class="setup-field__input" name="heading" list="headings" value="${escape(asset.heading)}" placeholder="对应文档标题"><datalist id="headings"></datalist></label>
                         <label class="dev-field check wide"><input name="customCanvas" type="checkbox" ${asset.canvas ? 'checked' : ''}>为这件资产单独设置画布尺寸</label>
                         <div class="wide" id="custom-canvas">${dimensions('canvas', asset.canvas ?? profile.canvas)}</div>
                     </div>
-                </details>
+                </section>
             </div>
         </fieldset>
         ${actions(existing ? '保存需求' : '创建资产', !existing)}
@@ -384,8 +384,7 @@ function render(draft) {
             ? preferredSource
             : (data.sources[0]?.file ?? 'DESIGN.md');
         const defaultFormat = data.config?.defaultFormat ?? 'image';
-        const defaultRoute = data.config?.defaultRoute ?? data.config?.clis?.find((entry) => entry.formats.includes(defaultFormat))?.id ?? 'codex';
-        asset = draft ?? data.catalog.assets.find((entry) => entry.id === selected) ?? { id: '', name: '', profile, format: defaultFormat, route: defaultRoute, source: defaultSource, brief: '' };
+        asset = draft ?? data.catalog.assets.find((entry) => entry.id === selected) ?? { id: '', name: '', profile, format: defaultFormat, source: defaultSource, brief: '' };
         $('#panel').innerHTML = assetForm(asset, selected !== '__new__');
     } else if (tab === 'profiles') {
         if (!Object.hasOwn(data.catalog.profiles, selected)) selected = Object.keys(data.catalog.profiles)[0];
@@ -424,14 +423,7 @@ function render(draft) {
 
     if (tab === 'assets') {
         const sync = () => {
-            const selectedFormat = form.elements.format.value;
-            const matching = (data.config?.clis ?? []).filter((entry) => entry.formats.includes(selectedFormat));
-            const nextRoute = matching.some((entry) => entry.id === form.elements.route.value)
-                ? form.elements.route.value
-                : (matching[0]?.id ?? '');
-            form.elements.route.innerHTML = options(Object.fromEntries(matching.map((entry) => [entry.id, entry.label])), nextRoute);
-            form.elements.route.value = nextRoute;
-            workflow.setActiveRoute(nextRoute);
+            workflow.setActiveFormat(form.elements.format.value);
             const profile = data.catalog.profiles[form.elements.profile.value];
             const custom = form.elements.customCanvas.checked;
             $('#custom-canvas').hidden = !custom;
@@ -493,7 +485,7 @@ function render(draft) {
 
 function assetChange(form) {
     const values = Object.fromEntries(new FormData(form));
-    const asset = { id: values.id.trim(), name: values.name.trim(), profile: values.profile, format: values.format, route: values.route, source: values.source, brief: values.brief.trim() };
+    const asset = { id: values.id.trim(), name: values.name.trim(), profile: values.profile, format: values.format, source: values.source, brief: values.brief.trim() };
     if (values.heading.trim()) asset.heading = values.heading.trim();
     if (values.customCanvas) asset.canvas = [Number(values.canvasWidth), Number(values.canvasHeight)];
     return { action: 'save-asset', originalId: selected === '__new__' ? null : selected, asset };

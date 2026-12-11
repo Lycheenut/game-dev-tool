@@ -408,6 +408,19 @@ textarea:focus-visible {
     color: var(--text-secondary);
 }
 
+.dev-field__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.dev-field__head .cli-pill {
+    min-height: 26px;
+    padding: 0 10px;
+    font-weight: 500;
+}
+
 .dev-field .setup-field__input {
     font-weight: 400;
     color: var(--text);
@@ -1799,42 +1812,36 @@ textarea:focus-visible {
     font-weight: 700;
 }
 
-.candidate-grid {
+.candidate-list {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     gap: 10px;
 }
 
-.candidate-option {
-    position: relative;
-    padding: 8px;
+.candidate-item {
     display: grid;
-    gap: 6px;
+    grid-template-columns: 104px minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+    padding: 10px;
     border-radius: var(--radius-md);
     border: 1px solid var(--border);
     background: var(--surface);
     cursor: pointer;
 }
 
-.candidate-option:hover {
+.candidate-item:hover {
     border-color: var(--primary);
 }
 
-.candidate-option:has(:checked) {
+.candidate-item--selected {
     border-color: var(--primary);
     background: var(--surface-selected);
 }
 
-.candidate-option input {
-    position: absolute;
-    top: 8px;
-    left: 8px;
-    margin: 0;
-    accent-color: var(--primary);
-}
-
-.candidate-option__thumb {
-    height: 110px;
+.candidate-item__thumb {
+    position: relative;
+    width: 104px;
+    height: 104px;
     border-radius: var(--radius-sm);
     background: repeating-conic-gradient(var(--border-soft) 0% 25%, var(--surface-inset) 0% 50%) 50% / 14px 14px;
     display: flex;
@@ -1843,73 +1850,114 @@ textarea:focus-visible {
     overflow: hidden;
 }
 
-.candidate-option__thumb img {
+.candidate-item__radio {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    margin: 0;
+    accent-color: var(--primary);
+}
+
+.candidate-item__thumb img {
     max-width: 100%;
-    max-height: 104px;
+    max-height: 98px;
     object-fit: contain;
 }
 
-.candidate-option__empty {
+.candidate-item__empty {
     font-size: 14px;
     color: var(--text-subtle);
 }
 
-.candidate-option__meta {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 4px;
-}
-
-.stale-tag {
-    font-size: 14px;
-    color: var(--danger-text);
-}
-
-.workflow-history {
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border);
-    background: var(--surface);
-    padding: 10px 12px;
-}
-
-.workflow-history > summary {
-    cursor: pointer;
-    font-size: 15px;
-    font-weight: 600;
-}
-
-.history-list {
-    margin-top: 10px;
+.candidate-item__body {
+    min-width: 0;
     display: grid;
+    gap: 6px;
+}
+
+.candidate-item__head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
     gap: 8px;
 }
 
-.job-record {
-    padding: 8px 10px;
+.candidate-item__title {
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.candidate-item__key {
+    font-family: var(--font-mono);
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+    word-break: break-all;
+}
+
+.candidate-item__delete {
+    flex-shrink: 0;
+    color: var(--danger-text);
+}
+
+.candidate-item__delete:disabled {
+    color: var(--text-subtle);
+}
+
+.candidate-item__meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    font-size: 14px;
+    color: var(--text-secondary);
+}
+
+.candidate-item__note,
+.candidate-item__error {
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+.candidate-item__note {
+    color: var(--text-muted);
+}
+
+.candidate-item__error {
+    color: var(--danger-text);
+}
+
+.candidate-item__prompt {
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-soft);
     background: var(--surface-inset);
+    padding: 6px 10px;
     font-size: 14px;
 }
 
-.job-record summary {
+.candidate-item__prompt summary {
     cursor: pointer;
+    font-size: 14px;
     font-weight: 500;
+    color: var(--text-secondary);
 }
 
-.job-record p {
-    margin: 4px 0;
-}
-
-.job-record pre {
-    margin: 6px 0;
+.candidate-item__prompt pre {
+    margin: 6px 0 0;
     padding: 8px;
     border-radius: var(--radius-sm);
     background: var(--surface);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     font-size: 14px;
+}
+
+.stale-tag {
+    font-size: 14px;
+    color: var(--danger-text);
 }
 
 /* Right Inspector Dock */
@@ -2033,14 +2081,19 @@ textarea:focus-visible {
     color: var(--text-muted);
 }
 
-.style-callout__details summary {
-    cursor: pointer;
+.style-callout__body {
+    display: grid;
+    gap: 4px;
+}
+
+.style-callout__label {
     font-size: 14px;
+    font-weight: 600;
     color: var(--text-secondary);
 }
 
-.style-callout__details p {
-    margin: 6px 0 0;
+.style-callout__body p {
+    margin: 0;
     font-size: 14px;
     color: var(--text-muted);
     line-height: 1.6;
@@ -2052,8 +2105,8 @@ textarea:focus-visible {
     padding: 10px 12px;
 }
 
-.inspector-section summary {
-    cursor: pointer;
+.inspector-section__title {
+    margin: 0;
     font-size: 14px;
     font-weight: 600;
     color: var(--text-secondary);
@@ -2949,5 +3002,18 @@ textarea:focus-visible {
     .review-search {
         width: 100%;
         margin-left: 0;
+    }
+
+    .candidate-item {
+        grid-template-columns: 80px minmax(0, 1fr);
+    }
+
+    .candidate-item__thumb {
+        width: 80px;
+        height: 80px;
+    }
+
+    .candidate-item__thumb img {
+        max-height: 76px;
     }
 }

@@ -51,7 +51,7 @@ async function fixture(t) {
         profiles: {
             skill: { style: 'skills', canvas: [1024, 1024], exports: [32, 64], background: 'opaque', prompt: '彩色铅笔，动作清楚。' }
         },
-        assets: ['move.1.art', 'move.2.art'].map((id) => ({ id, name: '拥抱', profile: 'skill', route: 'codex', source: 'moves.md', heading: '拥抱', brief: '两个伙伴拥抱。' }))
+        assets: ['move.1.art', 'move.2.art'].map((id) => ({ id, name: '拥抱', profile: 'skill', format: 'image', source: 'moves.md', heading: '拥抱', brief: '两个伙伴拥抱。' }))
     });
     return root;
 }

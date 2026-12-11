@@ -46,7 +46,7 @@ export async function readEditor(root, options = {}) {
     const opts = normalizeAssetOptions(options);
     const registry = await resolveCliRegistry(root, opts);
     const { catalog, design, revision } = await readInputs(root, opts);
-    const colors = await validateProject(root, catalog, design, { ...opts, registry });
+    const colors = await validateProject(root, catalog, design);
     return {
         catalog,
         colors,
@@ -100,11 +100,10 @@ export async function saveEditor(root, request, options = {}) {
             if (request.originalId != null && index < 0) throw fail('资产已不存在，请重新加载。', 409);
             if (index >= 0 && asset.id !== request.originalId) throw fail('已有资产的 ID 不可修改；请新增条目以保留历史关联。');
             if (!(await sources(root, opts)).some((source) => source.file === asset.source)) throw fail('设计来源须从项目允许的来源中选择。');
-            const allowed = ['id', 'name', 'profile', 'format', 'route', 'source', 'heading', 'brief', 'canvas'];
+            const allowed = ['id', 'name', 'profile', 'format', 'source', 'heading', 'brief', 'canvas'];
             if (Object.keys(asset).some((key) => !allowed.includes(key))) throw fail('资产包含不支持的字段。');
             const format = asset.format ?? 'image';
-            if (!['image', 'svg'].includes(format)) throw fail('请选择文生图或生成 SVG。');
-            if (!registry.supports(asset.route, format)) throw fail('所选工具不支持当前生成方式；固定原型绘制已停用。');
+            if (!['image', 'svg'].includes(format)) throw fail('请选择位图（文生图）或矢量图（SVG）。');
             if (index < 0) catalog.assets.push(asset); else catalog.assets[index] = asset;
         } else if (request.action === 'remove-asset') {
             const index = catalog.assets.findIndex((asset) => asset.id === request.id);
@@ -119,7 +118,7 @@ export async function saveEditor(root, request, options = {}) {
         } else if (request.action === 'save-colors') {
             design = updateColors(design, request.colors, await validateProject(root, catalog, design));
         } else throw fail('不支持的编辑操作。');
-        await validateProject(root, catalog, design, { ...opts, registry });
+        await validateProject(root, catalog, design);
         if (request.action === 'save-colors') {
             await writeFile(localPath(root, opts.designPath), design, 'utf8');
         } else await saveJson(localPath(root, opts.catalogPath), catalog);

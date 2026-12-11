@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { readProject, listJobs, readJob, saveJob, prepare, decide, checkCurrent, withLock, digest, readJson, jobDirectory, localPath } from './pipeline.mjs';
 import { resolveCliRegistry, runCli, collectCli, allCliStatus } from './generators.mjs';
@@ -40,17 +40,25 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
     async function snapshot() {
         const registry = await resolveCliRegistry(root, opts);
         const project = await readProject(root, { ...opts, registry });
+        const manifest = await readJson(localPath(root, `${opts.publicDir}/${opts.releasePrefix}/manifest.json`), null);
+        const masterJobs = new Set(Object.values(project.masters ?? {}).map((entry) => entry?.job).filter(Boolean));
+        const publishedJobs = new Set(Object.values(manifest?.assets ?? {}).map((entry) => entry?.job).filter(Boolean));
         const jobs = await Promise.all((await listJobs(root, opts)).map(async (job) => {
             let stale = '';
             try { await checkCurrent(root, job, { ...opts, registry }); } catch (error) { stale = error.message; }
             const running = isActive(job);
             const collectable = Boolean(registry.getByAttemptProvider(job.attempts.at(-1)?.provider)?.supportsCollect);
+            const isMaster = masterJobs.has(job.id);
+            const isPublished = publishedJobs.has(job.id);
             return {
                 ...job,
                 revision: revision(job),
                 stale,
                 active: running,
                 collectable,
+                isMaster,
+                isPublished,
+                deletable: !running && !isMaster && !isPublished,
                 displayStatus: ['queued', 'running'].includes(job.status) && !running ? 'unknown' : job.status,
                 preview: job.sha256 ? imageUrl(job.id, 'preview', opts.basePath) : null
             };
@@ -68,7 +76,6 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
                 : approved ? 'approved' : 'ready';
             return [asset.id, { state, latest: latest?.id ?? null, pending: pending.map((job) => job.id), approved: approved?.id ?? null }];
         }));
-        const manifest = await readJson(localPath(root, `${opts.publicDir}/${opts.releasePrefix}/manifest.json`), null);
         return { jobs, states, masters: project.masters, colors: project.colors, published: manifest?.assets ?? {} };
     }
 
@@ -102,9 +109,10 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
                 const registry = await resolveCliRegistry(root, opts);
                 const asset = JSON.parse(catalog).assets.find((entry) => entry.id === body.assetId);
                 const format = body.format ?? asset?.format ?? 'image';
-                const route = body.route ?? asset?.route;
-                if (!['image', 'svg'].includes(format) || !registry.supports(route, format)) {
-                    throw fail('请选择受支持的生成方式与生成工具。', 422);
+                const defaultRoute = registry.supports(registry.defaultRoute, format) ? registry.defaultRoute : registry.forFormat(format)[0]?.id;
+                const route = body.route ?? defaultRoute;
+                if (!['image', 'svg'].includes(format) || !route || !registry.supports(route, format)) {
+                    throw fail('请选择受支持的图像类型与生成工具。', 422);
                 }
                 const prepared = await prepare(root, body.assetId, {
                     ...opts,
@@ -137,6 +145,28 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
                 job.status = 'failed';
                 job.error = '已核对并结束；再次生成将创建新候选。';
                 await saveJob(root, job, opts);
+            } else if (body.action === 'delete') {
+                if (body.confirmed !== true) throw fail('请确认删除此候选版本。', 400);
+                const masters = await readJson(localPath(root, opts.mastersPath), {});
+                if (Object.values(masters).some((entry) => entry?.job === job.id)) {
+                    throw fail('此版本正在作为风格参考使用，请先切换其他风格参考后再删除。', 409);
+                }
+                const manifest = await readJson(localPath(root, `${opts.publicDir}/${opts.releasePrefix}/manifest.json`), null);
+                if (Object.values(manifest?.assets ?? {}).some((entry) => entry?.job === job.id)) {
+                    throw fail('此版本已发布到线上清单，无法删除。', 409);
+                }
+                const jobsRoot = path.resolve(root, opts.workspace, 'jobs');
+                const targetDir = path.resolve(jobDirectory(root, job.id, opts));
+                if (path.dirname(targetDir) !== jobsRoot) throw fail('无效任务目录。', 400);
+                await rm(targetDir, { recursive: true, force: true });
+                if (job.approvedFile) {
+                    const approvedRoot = localPath(root, opts.approvedDir);
+                    const approvedDir = path.dirname(localPath(root, job.approvedFile));
+                    if (path.basename(approvedDir) === job.id && !path.relative(approvedRoot, approvedDir).startsWith('..')) {
+                        await rm(approvedDir, { recursive: true, force: true });
+                    }
+                }
+                return { job: job.id, deleted: true };
             } else if (body.action === 'save') {
                 await decide(root, job.id, { master: body.master === true, ...opts });
             } else if (['approve', 'reject', 'master'].includes(body.action)) {

@@ -1,7 +1,7 @@
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 export const stateLabels = { all: '全部', ready: '待生成', running: '生成中', review: '待选择', approved: '已保存', issue: '需处理' };
 const jobLabels = { prepared: '待生成', queued: '排队中', running: '生成中', candidate: '候选', approved: '已保存', rejected: '历史退回', unknown: '结果待核对', failed: '技术失败' };
-const formatLabels = { image: '文生图', svg: '生成 SVG' };
+const formatLabels = { image: '位图（文生图）', svg: '矢量图（SVG）' };
 const backdrops = [
     ['checker', '棋盘'],
     ['white', '白底'],
@@ -15,18 +15,23 @@ const options = (items, value) => items.map(([id, name]) => `<option value="${es
 export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, onRequestRefine, beforeGenerate, canSaveVersion, notify, confirm: confirmFn }) {
     const normalizedBase = basePath.replace(/\/$/, '');
     const imageUrl = (job, edge) => `${normalizedBase}/image?job=${encodeURIComponent(job.id)}&edge=${edge}`;
-    let state = { jobs: [], states: {}, masters: {}, published: {} }, asset, busy = false, cli = null, lastSnapshot = '', activeRoute = 'codex';
+    let state = { jobs: [], states: {}, masters: {}, published: {} }, asset, busy = false, cli = null, lastSnapshot = '', activeRoute = 'codex', formatOverride = null;
     const drafts = new Map();
     const stagePanel = document.querySelector('#workflow-panel');
     const genPanel = document.querySelector('#generation-panel');
-    const cliPill = document.querySelector('#cli-pill');
     const genDot = document.querySelector('#gen-active-dot');
 
     const askConfirm = confirmFn ?? (async (_title, message) => window.confirm(message));
 
     const draftFor = (id) => {
-        if (!drafts.has(id)) drafts.set(id, { correction: '', parent: '', backdrop: 'checker', sizesOpen: false, historyOpen: false });
+        if (!drafts.has(id)) drafts.set(id, { correction: '', parent: '', backdrop: 'checker', sizesOpen: false, openPrompts: new Set() });
         return drafts.get(id);
+    };
+    const formatTime = (iso) => {
+        const date = new Date(iso);
+        if (Number.isNaN(date.getTime())) return String(iso ?? '');
+        const pad = (value) => String(value).padStart(2, '0');
+        return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
     };
     const jobsFor = (id) => state.jobs.filter((job) => job.spec.assetId === id).reverse();
 
@@ -37,10 +42,32 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
         updateCliPill();
     }
 
+    function setActiveFormat(format) {
+        const next = format || null;
+        if (asset && !stagePanel.hidden && !busy) {
+            const current = formatOverride ?? asset.format ?? getData()?.config?.defaultFormat ?? 'image';
+            formatOverride = next;
+            if (next && next !== current) {
+                render(asset);
+                return;
+            }
+        } else {
+            formatOverride = next;
+        }
+        if (next) {
+            const matching = (getData()?.config?.clis ?? []).filter((entry) => entry.formats.includes(next));
+            if (matching.length && !matching.some((entry) => entry.id === activeRoute)) {
+                activeRoute = matching[0].id;
+            }
+        }
+        updateCliPill();
+    }
+
     function updateCliPill() {
+        const cliPill = genPanel?.querySelector('#cli-pill');
         if (!cliPill) return;
         const meta = cliMeta(activeRoute);
-        if (meta && !meta.hasStatus) {
+        if (!activeRoute || (meta && !meta.hasStatus)) {
             cliPill.hidden = true;
             return;
         }
@@ -117,24 +144,58 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
         }
     }
 
-    function history(job) {
+    function renderCandidateItem(job, selected, draft) {
         const hasStyleRef = job.spec.references.some((reference) => reference.role === 'style-reference');
-        return `<details class="job-record"><summary>${escape(job.name)} · ${escape(jobLabels[job.displayStatus])} · ${escape(job.createdAt)}</summary>
-            <p class="job-id">${escape(job.id)}</p><p>方式：${escape(formatLabels[job.spec.format ?? 'image'] ?? job.spec.format)} · ${escape(cliMeta(job.spec.route)?.label ?? job.spec.route)} · ${job.spec.stage === 'production' ? '交付候选' : '视觉探索'}</p>
-            ${hasStyleRef ? '<p>风格参考：已附加参考快照</p>' : ''}
-            ${job.approval ? `<p>${job.status === 'approved' ? '保存时间' : '历史处理时间'}：${escape(job.approval.at)}</p>${job.approval.note ? `<p>${escape(job.approval.note)}</p>` : ''}` : ''}
-            ${job.stale ? `<p class="error">${escape(job.stale)}</p>` : ''}
-            ${job.error ? `<p class="error">${escape(job.error)}</p>` : ''}
-            ${job.attempts.map((attempt) => `<p>${escape(attempt.at)} · ${escape(attempt.provider)}${attempt.finishedAt ? ' · 已结束' : ''}</p>${attempt.error ? `<p class="error">${escape(attempt.error)}</p>` : ''}`).join('')}
-            <details><summary>生成需求快照</summary><pre>${escape(job.prompt)}</pre></details>
-            <button class="button button--ghost button--sm" type="button" data-open-job="${escape(job.id)}">在画布查看</button></details>`;
+        const deleteTitle = job.active
+            ? '任务运行中，暂不可删除'
+            : job.isMaster
+                ? '正在作为风格参考使用'
+                : job.isPublished
+                    ? '已发布到线上清单'
+                    : '删除此候选版本';
+        const attemptErrors = job.attempts
+            .map((attempt) => attempt.error)
+            .filter((message, index, list) => message && message !== job.error && list.indexOf(message) === index);
+        return `<article class="candidate-item${job.id === selected?.id ? ' candidate-item--selected' : ''}" data-select-job="${escape(job.id)}">
+            <div class="candidate-item__thumb">
+                <input class="candidate-item__radio" type="radio" name="candidate" value="${escape(job.id)}" ${job.id === selected?.id ? 'checked' : ''} aria-label="选择版本 ${escape(job.id)}">
+                ${job.preview ? `<img src="${escape(job.preview)}" alt="候选 ${escape(job.id)}">` : `<span class="candidate-item__empty">${job.active ? '生成中…' : '无图'}</span>`}
+            </div>
+            <div class="candidate-item__body">
+                <div class="candidate-item__head">
+                    <div class="candidate-item__title">
+                        <code class="candidate-item__key">${escape(job.id)}</code>
+                        <span class="badge">${escape(job.report?.errors.length ? '未通过' : jobLabels[job.displayStatus])}</span>
+                        ${job.stale ? '<span class="stale-tag">过期</span>' : ''}
+                        ${job.isMaster ? '<span class="badge">风格参考</span>' : ''}
+                        ${job.isPublished ? '<span class="badge">已发布</span>' : ''}
+                    </div>
+                    <button type="button" class="button button--ghost button--sm candidate-item__delete" data-delete-job="${escape(job.id)}" ${job.deletable ? '' : 'disabled'} title="${escape(deleteTitle)}">删除</button>
+                </div>
+                <div class="candidate-item__meta">
+                    <span>时间：${escape(formatTime(job.createdAt))}</span>
+                    <span>类型：${escape(formatLabels[job.spec.format ?? 'image'] ?? job.spec.format)}</span>
+                    <span>工具：${escape(cliMeta(job.spec.route)?.label ?? job.spec.route)}</span>
+                    <span>${job.spec.stage === 'production' ? '交付候选' : '视觉探索'}</span>
+                    ${hasStyleRef ? '<span>已附风格参考</span>' : ''}
+                </div>
+                ${job.approval ? `<p class="candidate-item__note">${job.status === 'approved' ? '保存时间' : '退回时间'}：${escape(formatTime(job.approval.at))}${job.approval.note ? ` · ${escape(job.approval.note)}` : ''}</p>` : ''}
+                ${job.stale ? `<p class="candidate-item__error">${escape(job.stale)}</p>` : ''}
+                ${job.error ? `<p class="candidate-item__error">${escape(job.error)}</p>` : ''}
+                ${attemptErrors.map((message) => `<p class="candidate-item__error">${escape(message)}</p>`).join('')}
+                <details class="candidate-item__prompt" data-prompt-job="${escape(job.id)}" ${draft.openPrompts.has(job.id) ? 'open' : ''}>
+                    <summary>需求快照</summary>
+                    <pre>${escape(job.prompt)}</pre>
+                </details>
+            </div>
+        </article>`;
     }
 
     function render(nextAsset) {
+        if (nextAsset?.id !== asset?.id) formatOverride = null;
         asset = nextAsset;
-        if (asset?.route) activeRoute = asset.route;
-        updateCliPill();
         if (!asset) {
+            updateCliPill();
             stagePanel.innerHTML = '';
             genPanel.innerHTML = '';
             if (genDot) genDot.hidden = true;
@@ -148,6 +209,19 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
 
         const draft = draftFor(asset.id);
         const jobs = jobsFor(asset.id);
+        const config = getData()?.config;
+        const effectiveFormat = formatOverride ?? asset.format ?? config?.defaultFormat ?? 'image';
+        const matchingClis = (config?.clis ?? []).filter((entry) => entry.formats.includes(effectiveFormat));
+        const route = matchingClis.some((entry) => entry.id === draft.route)
+            ? draft.route
+            : matchingClis.some((entry) => entry.id === jobs[0]?.spec?.route)
+                ? jobs[0].spec.route
+                : matchingClis.some((entry) => entry.id === config?.defaultRoute)
+                    ? config.defaultRoute
+                    : (matchingClis[0]?.id ?? '');
+        draft.route = route;
+        if (route) activeRoute = route;
+        else activeRoute = '';
         const summary = state.states[asset.id];
         const selected = jobs.find((job) => job.id === draft.job)
             ?? (summary?.state === 'review' ? jobs.find((job) => summary.pending.includes(job.id)) : summary?.state === 'approved' ? jobs.find((job) => job.id === summary.approved) : null)
@@ -216,37 +290,33 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
                 <div class="filmstrip-header">
                     <h3>候选版本（${jobs.length}）</h3>
                 </div>
-                ${jobs.length ? `<div class="candidate-grid" role="radiogroup" aria-label="选择候选版本">${jobs.map((job) => `
-                    <label class="candidate-option">
-                        <input type="radio" name="candidate" value="${escape(job.id)}" ${job.id === selected?.id ? 'checked' : ''} aria-label="选择版本 ${escape(job.id)}">
-                        <span class="candidate-option__thumb">${job.preview ? `<img src="${escape(job.preview)}" alt="候选 ${escape(job.id)}">` : `<span class="candidate-option__empty">${job.active ? '生成中…' : '无图'}</span>`}</span>
-                        <span class="candidate-option__meta">
-                            <span class="badge">${escape(job.report?.errors.length ? '未通过' : jobLabels[job.displayStatus])}</span>
-                            ${job.stale ? '<span class="stale-tag">过期</span>' : ''}
-                        </span>
-                        <span class="job-id">${escape(job.id)}</span>
-                    </label>`).join('')}</div>` : '<p class="empty">暂无候选</p>'}
-            </div>
-            <details class="workflow-history" ${draft.historyOpen ? 'open' : ''}>
-                <summary>评审与任务记录（${jobs.length}）</summary>
-                <div class="history-list">${jobs.map(history).join('') || '<p class="empty">暂无记录</p>'}</div>
-            </details>`;
+                ${jobs.length ? `<div class="candidate-list" role="radiogroup" aria-label="选择候选版本">${jobs.map((job) => renderCandidateItem(job, selected, draft)).join('')}</div>` : '<p class="empty">暂无候选</p>'}
+            </div>`;
 
         genPanel.innerHTML = `<form id="generation-form" class="inspector-form">
             <div class="inspector-form__body">
                 <div class="fields">
+                    <div class="dev-field wide">
+                        <div class="dev-field__head">
+                            <label for="gen-route">生成工具</label>
+                            <button type="button" id="cli-pill" class="cli-pill" hidden></button>
+                        </div>
+                        <select id="gen-route" class="setup-field__input" name="route" ${matchingClis.length ? '' : 'disabled'}>${matchingClis.length ? options(matchingClis.map((entry) => [entry.id, entry.label]), route) : '<option value="">无匹配工具</option>'}</select>
+                    </div>
                     <label class="dev-field wide">用途<select class="setup-field__input" name="stage">${options([['production', '交付候选'], ['explore', '视觉探索']], stage)}</select></label>
                     <label class="dev-field wide">风格参考（可选）<select class="setup-field__input" name="styleReference">${options([['none', '不附加'], ...(master ? [['master', `已保存的类别参考 · ${master.job}`]] : [])], master ? draft.styleReference ?? 'none' : 'none')}</select></label>
                     <label class="dev-field wide">参考原图（可选）<select class="setup-field__input" name="parent">${options([['', '从需求重新生成'], ...previews.map((job) => [job.id, `${jobLabels[job.displayStatus]} · ${job.id}`])], draft.parent)}</select></label>
                     ${parent ? `<figure class="reference-preview wide"><div class="preview"><img src="${escape(parent.preview)}" alt="参考原图 ${escape(parent.id)}"></div><figcaption><span>参考原图 · ${escape(parent.id)}</span><button type="button" class="button button--ghost button--sm" id="clear-parent">清除</button></figcaption></figure>` : ''}
                     <label class="dev-field wide">本次修改要求<textarea class="setup-field__input" name="correction" rows="4" placeholder="填写修改要求（需选择参考原图）">${escape(draft.correction)}</textarea></label>
                 </div>
+                ${!matchingClis.length ? `<div class="callout callout--danger">当前没有支持“${escape(formatLabels[effectiveFormat] ?? effectiveFormat)}”的已启用生成工具。</div>` : ''}
                 ${blockingJob ? `<div class="callout callout--danger" id="generation-block">${blockingJob.active ? '当前有任务进行中' : '请先处理左侧未结束任务'}<br><code class="job-id">${escape(blockingJob.id)}</code><br><button class="button button--ghost button--sm" type="button" id="show-blocking-job">${blockingJob.active ? '查看进行中的任务' : '定位未结束任务'}</button></div>` : ''}
             </div>
             <div class="inspector-footer">
-                <button class="button button--primary" type="submit" ${blockingJob ? 'disabled' : ''} ${blockingJob ? 'aria-describedby="generation-block"' : ''}>${jobs.length ? '生成新候选' : '生成第一个候选'}</button>
+                <button class="button button--primary" type="submit" ${blockingJob || !matchingClis.length ? 'disabled' : ''} ${blockingJob ? 'aria-describedby="generation-block"' : ''}>${jobs.length ? '生成新候选' : '生成第一个候选'}</button>
             </div>
         </form>`;
+        updateCliPill();
 
         stagePanel.querySelectorAll('[data-backdrop]').forEach((btn) => {
             btn.onclick = () => { draft.backdrop = btn.dataset.backdrop; render(asset); };
@@ -263,14 +333,34 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
             render(asset);
             onRequestRefine?.();
         });
-        stagePanel.querySelector('.workflow-history').ontoggle = (event) => { draft.historyOpen = event.target.open; };
         stagePanel.querySelectorAll('[name=candidate]').forEach((input) => input.addEventListener('change', () => { draft.job = input.value; render(asset); }));
-        stagePanel.querySelectorAll('[data-open-job]').forEach((btn) => {
-            btn.onclick = () => {
-                draft.job = btn.dataset.openJob;
+        stagePanel.querySelectorAll('[data-select-job]').forEach((item) => {
+            item.addEventListener('click', (event) => {
+                if (event.target.closest('button, a, details, summary, input')) return;
+                draft.job = item.dataset.selectJob;
                 render(asset);
-                stagePanel.scrollTo({ top: 0, behavior: 'smooth' });
-            };
+            });
+        });
+        stagePanel.querySelectorAll('[data-prompt-job]').forEach((detailsEl) => {
+            detailsEl.addEventListener('toggle', () => {
+                if (detailsEl.open) draft.openPrompts.add(detailsEl.dataset.promptJob);
+                else draft.openPrompts.delete(detailsEl.dataset.promptJob);
+            });
+        });
+        stagePanel.querySelectorAll('[data-delete-job]').forEach((btn) => {
+            btn.addEventListener('click', async (event) => {
+                event.stopPropagation();
+                const target = jobs.find((entry) => entry.id === btn.dataset.deleteJob);
+                if (!target || !target.deletable) return;
+                if (await askConfirm('删除候选版本', `确认删除候选版本“${target.id}”？此操作不可撤销。`, '确认删除', { danger: true })) {
+                    perform({ action: 'delete', job: target.id, revision: target.revision, confirmed: true }, () => {
+                        if (draft.job === target.id) draft.job = undefined;
+                        if (draft.parent === target.id) draft.parent = '';
+                        draft.openPrompts.delete(target.id);
+                        notify('已删除候选版本');
+                    });
+                }
+            });
         });
         stagePanel.querySelector('#collect-result')?.addEventListener('click', () => perform({ action: 'collect', job: selected.id, revision: selected.revision }, () => notify('已收集结果', 'success')));
         stagePanel.querySelector('#dismiss-job')?.addEventListener('click', async () => {
@@ -286,6 +376,11 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
         stagePanel.querySelector('#save-master')?.addEventListener('click', () => saveVersion(true));
 
         genPanel.querySelectorAll('#generation-form select[name],#generation-form textarea[name]').forEach((input) => input.addEventListener('input', () => { draft[input.name] = input.value; }));
+        genPanel.querySelector('[name=route]')?.addEventListener('change', (event) => {
+            draft.route = event.target.value;
+            activeRoute = event.target.value;
+            updateCliPill();
+        });
         genPanel.querySelector('[name=parent]').onchange = (event) => { draft.parent = event.target.value; render(asset); };
         genPanel.querySelector('#clear-parent')?.addEventListener('click', () => { draft.parent = ''; render(asset); });
         genPanel.querySelector('#show-blocking-job')?.addEventListener('click', () => {
@@ -316,5 +411,5 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
         }
     }
 
-    return { refresh, inspectCli, setActiveRoute, render, stateFor: (id) => state.states[id], jobsFor, get state() { return state; }, get busy() { return busy; } };
+    return { refresh, inspectCli, setActiveRoute, setActiveFormat, render, stateFor: (id) => state.states[id], jobsFor, get state() { return state; }, get busy() { return busy; } };
 }

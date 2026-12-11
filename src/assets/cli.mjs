@@ -61,7 +61,7 @@ try {
         const jobs = await listJobs(root, assetOptions);
         for (const asset of project.assets) {
             const job = jobs.filter((entry) => entry.spec.assetId === asset.id).at(-1);
-            console.log(`${asset.id}\t${asset.name}\t${asset.format ?? 'image'}\t${asset.route}\t${job?.status ?? '未开始'}${job ? '\t' + job.id : ''}`);
+            console.log(`${asset.id}\t${asset.name}\t${asset.format ?? 'image'}\t${job?.status ?? '未开始'}${job ? '\t' + job.id : ''}`);
         }
     } else if (command === 'doctor') {
         const project = await readProject(root, { ...assetOptions, registry });

@@ -33,7 +33,7 @@ async function fixture(t) {
         profiles: {
             skill: { style: 'skills', canvas: [1024, 1024], exports: [32, 64], background: 'opaque', prompt: '彩铅与蜡笔。' }
         },
-        assets: [{ id: 'move.1.art', name: '抱抱', profile: 'skill', route: 'codex', source: 'docs/game/moves.md', heading: '抱抱', brief: '两位伙伴拥抱。' }]
+        assets: [{ id: 'move.1.art', name: '抱抱', profile: 'skill', format: 'image', source: 'docs/game/moves.md', heading: '抱抱', brief: '两位伙伴拥抱。' }]
     });
     return root;
 }
@@ -68,13 +68,15 @@ test('editor: add assets, reject duplicate IDs and stable-ID changes without tou
     assert.equal(await readFile(path.join(root, 'art/catalog.json'), 'utf8'), previous);
 });
 
-test('editor: save antigravity SVG and custom CLI routes, filter formats and hide disabled builtins', async (t) => {
+test('editor: save format without persisting route, reject route in catalog, and expose filtered CLIs', async (t) => {
     const root = await fixture(t);
     const state = await readEditor(root);
-    const saved = await saveEditor(root, assetChange(state, { format: 'svg', route: 'antigravity' }));
+    const saved = await saveEditor(root, assetChange(state, { format: 'svg' }));
     assert.equal(saved.catalog.assets[0].format, 'svg');
-    assert.equal(saved.catalog.assets[0].route, 'antigravity');
-    assert.equal((await readJson(path.join(root, 'art/catalog.json'))).assets[0].route, 'antigravity');
+    assert.equal(Object.hasOwn(saved.catalog.assets[0], 'route'), false);
+    assert.equal((await readJson(path.join(root, 'art/catalog.json'))).assets[0].format, 'svg');
+    await assert.rejects(saveEditor(root, assetChange(saved, { route: 'antigravity' })), /不支持的字段/);
+    await assert.rejects(saveEditor(root, assetChange(saved, { route: 'codex' })), /不支持的字段/);
 
     const customCli = {
         id: 'custom-cli',
@@ -83,18 +85,16 @@ test('editor: save antigravity SVG and custom CLI routes, filter formats and hid
         executable: 'custom-bin',
         buildInvocation: ({ outputPath }) => ({ args: [outputPath] })
     };
-    const customSaved = await saveEditor(root, assetChange(saved, { format: 'image', route: 'custom-cli' }), { clis: [customCli] });
-    assert.equal(customSaved.catalog.assets[0].route, 'custom-cli');
-    await assert.rejects(saveEditor(root, assetChange(customSaved, { format: 'svg', route: 'custom-cli' }), { clis: [customCli] }), /不支持/);
-    const hiddenCodex = await readEditor(root, { builtins: { codex: false }, clis: [customCli] });
-    assert.equal(hiddenCodex.config.clis.some((entry) => entry.id === 'codex'), false);
+    const withCustom = await readEditor(root, { builtins: { codex: false }, clis: [customCli] });
+    assert.equal(withCustom.config.clis.some((entry) => entry.id === 'codex'), false);
+    assert.ok(withCustom.config.clis.some((entry) => entry.id === 'custom-cli'));
 });
 
-test('editor: bad descriptions, sizes, sources, routes and chapters fail before writes', async (t) => {
+test('editor: bad descriptions, sizes, sources, formats and chapters fail before writes', async (t) => {
     const root = await fixture(t);
     const state = await readEditor(root);
     const previous = await readFile(path.join(root, 'art/catalog.json'), 'utf8');
-    for (const changes of [{ brief: '' }, { brief: ' \n ' }, { canvas: [1, 1024] }, { canvas: [3840, 16] }, { heading: '不存在' }, { source: '../secret.md' }, { source: 'package.json' }, { route: 'api' }, { route: 'vector', component: 'missing' }, { profile: 'missing' }, { maturity: 'configured' }]) {
+    for (const changes of [{ brief: '' }, { brief: ' \n ' }, { canvas: [1, 1024] }, { canvas: [3840, 16] }, { heading: '不存在' }, { source: '../secret.md' }, { source: 'package.json' }, { format: 'vector' }, { route: 'api' }, { route: 'vector', component: 'missing' }, { profile: 'missing' }, { maturity: 'configured' }]) {
         await assert.rejects(saveEditor(root, assetChange(state, changes)));
         assert.equal(await readFile(path.join(root, 'art/catalog.json'), 'utf8'), previous);
     }

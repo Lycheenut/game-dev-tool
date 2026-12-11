@@ -66,8 +66,7 @@ async function getRegistry(root, options = {}) {
     return resolveCliRegistry(root, options);
 }
 
-export async function validateProject(root, catalog, design, options = {}) {
-    const registry = await getRegistry(root, options);
+export async function validateProject(root, catalog, design) {
     if (catalog?.version !== 1 || !Array.isArray(catalog.assets) || !catalog.profiles || typeof catalog.profiles !== 'object') throw new Error('不支持的资产清单。');
     const frontMatter = design.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     if (!frontMatter) throw new Error('DESIGN.md 缺少 YAML token。');
@@ -96,8 +95,7 @@ export async function validateProject(root, catalog, design, options = {}) {
         const canvas = asset.canvas ?? profile.canvas;
         if (profile.exports.some((edge) => Math.round(Math.min(...canvas) * edge / Math.max(...canvas)) < 1)) throw new Error(`画布过窄，最小导出图的短边不足 1px：${asset.id}`);
         const format = asset.format ?? 'image';
-        if (!['image', 'svg'].includes(format)) throw new Error(`无效生成方式：${asset.id}`);
-        if (!registry.supports(asset.route, format)) throw new Error(`无效生产路线：${asset.id}`);
+        if (!['image', 'svg'].includes(format)) throw new Error(`无效图像类型：${asset.id}`);
         if (!hasText(asset.source)) throw new Error(`请选择设计来源：${asset.id}`);
         const source = await readFile(localPath(root, asset.source), 'utf8');
         if (asset.heading && !source.split(/\r?\n/).some((line) => line === `## ${asset.heading}` || line === `### ${asset.heading}`)) throw new Error(`设计来源中找不到标题：${asset.heading}`);
@@ -107,9 +105,8 @@ export async function validateProject(root, catalog, design, options = {}) {
 
 export async function readProject(root, options = {}) {
     const opts = normalizeAssetOptions(options);
-    const registry = await getRegistry(root, opts);
     const catalog = await readJson(localPath(root, opts.catalogPath));
-    const colors = await validateProject(root, catalog, await readFile(localPath(root, opts.designPath), 'utf8'), { ...opts, registry });
+    const colors = await validateProject(root, catalog, await readFile(localPath(root, opts.designPath), 'utf8'));
     return { ...catalog, colors, masters: await readJson(localPath(root, opts.mastersPath), {}) };
 }
 
@@ -157,9 +154,10 @@ export async function prepare(root, assetId, options = {}) {
     const stage = options.stage ?? 'explore';
     if (!['explore', 'production'].includes(stage)) throw new Error('stage 只能是 explore 或 production。');
     const format = options.format ?? asset.format ?? 'image';
-    if (!['image', 'svg'].includes(format)) throw new Error('生成方式只能是 image 或 svg。');
-    const route = options.route ?? asset.route;
-    if (!registry.supports(route, format)) throw new Error('所选工具不支持当前生成方式。');
+    if (!['image', 'svg'].includes(format)) throw new Error('图像类型只能是 image 或 svg。');
+    const defaultRoute = registry.supports(registry.defaultRoute, format) ? registry.defaultRoute : registry.forFormat(format)[0]?.id;
+    const route = options.route ?? defaultRoute;
+    if (!route || !registry.supports(route, format)) throw new Error('所选工具不支持当前图像类型。');
     const parent = options.edit ? await readJob(root, options.edit, opts) : null;
     if (parent && (parent.spec.assetId !== assetId || !['candidate', 'approved', 'rejected'].includes(parent.status))) throw new Error('返修原图必须是同一资产的有效候选。');
     if ((options.mask || options.correction) && !parent) throw new Error('使用蒙版与修改要求时，需要选择参考原图。');

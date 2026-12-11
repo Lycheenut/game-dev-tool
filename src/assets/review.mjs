@@ -72,7 +72,7 @@ export async function renderReview(root, options = {}) {
                     ${editable ? `<a class="button button--ghost button--sm" href="${escape(opts.basePath)}/edit?asset=${encodeURIComponent(asset.id)}">编辑 →</a>` : ''}
                 </div>
                 ${selected && selected.id !== job?.id ? `<p class="meta">展示：${escape(selected.id)} · 最新：${escape(job.id)}（${escape(statusLabels[job.status] ?? job.status)}）</p>` : ''}
-                <p class="meta">${escape(selected?.provenance?.provider ?? asset.route)}${selected?.provenance?.model ? ' / ' + escape(selected.provenance.model) : ''}</p>
+                <p class="meta">${escape(selected?.provenance?.provider ?? (asset.format === 'svg' ? '矢量图（SVG）' : '位图（文生图）'))}${selected?.provenance?.model ? ' / ' + escape(selected.provenance.model) : ''}</p>
                 <p class="brief">${escape(asset.brief)}</p>
                 ${stale ? `<p class="issue">${escape(stale)}</p>` : ''}
                 ${job?.status === 'unknown' ? `<p class="issue">${escape(job.attempts.at(-1)?.error ?? '结果需要核对，请检查任务日志。')}</p>` : ''}
