@@ -17,6 +17,7 @@ export {
     readJob,
     saveJob,
     checkCurrent,
+    buildAssetPrompt,
     prepare,
     importCandidate,
     decide,
@@ -24,9 +25,10 @@ export {
     activateRelease
 } from './pipeline.mjs';
 export { readInputs, submitComfy, collectComfy } from './providers.mjs';
-export { createCliGenerator, executeCliProcess, svgPromptLines } from './cli-runner.mjs';
+export { createCliGenerator, executeCliProcess, svgPromptLines, commandExists } from './cli-runner.mjs';
 export { findCodex, codexStatus, readEvents, executeCodex, collectCodex, runCodex, codexGenerator } from './codex.mjs';
 export { findAntigravity, antigravityStatus, readAntigravityEvents, executeAntigravity, collectAntigravity, runAntigravity, antigravityGenerator } from './antigravity.mjs';
+export { findDreamina, dreaminaStatus, selectDreaminaRatio, collectDreamina, runDreamina, dreaminaGenerator } from './dreamina.mjs';
 export { resolveCliRegistry, allCliStatus, runCli, collectCli, runBatch } from './generators.mjs';
 export { createAssetWorkflow, imageUrl } from './workflow.mjs';
 export { readEditor, saveEditor, createEditorMiddleware } from './editor.mjs';

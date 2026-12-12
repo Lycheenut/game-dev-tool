@@ -44,11 +44,11 @@ test('editor: prepare from a saved brief, invalidate old specs and retain histor
     const root = await fixture(t);
     let state = await readEditor(root);
     assert.deepEqual(state.sources.find((entry) => entry.file === 'docs/game/moves.md').headings, ['抱抱']);
-    const original = await prepare(root, 'move.1.art');
+    const original = await prepare(root, 'move.1.art', { detectLocal: false });
     await checkCurrent(root, original);
     state = await saveEditor(root, assetChange(state, { brief: '蓝色伙伴张开双臂拥抱薄荷绿伙伴。' }));
     await assert.rejects(checkCurrent(root, original), /过期/);
-    const job = await prepare(root, 'move.1.art');
+    const job = await prepare(root, 'move.1.art', { detectLocal: false });
     assert.ok(job.prompt.includes('蓝色伙伴张开双臂'));
     state = await saveEditor(root, assetChange(state, { brief: '坐在一起，张开双臂。' }));
     await assert.rejects(checkCurrent(root, job), /过期/);
@@ -68,7 +68,7 @@ test('editor: add assets, reject duplicate IDs and stable-ID changes without tou
     assert.equal(await readFile(path.join(root, 'art/catalog.json'), 'utf8'), previous);
 });
 
-test('editor: save format without persisting route, reject route in catalog, and expose filtered CLIs', async (t) => {
+test('editor: save format without persisting route, filter local CLIs and allow zero detected CLIs', async (t) => {
     const root = await fixture(t);
     const state = await readEditor(root);
     const saved = await saveEditor(root, assetChange(state, { format: 'svg' }));
@@ -78,16 +78,29 @@ test('editor: save format without persisting route, reject route in catalog, and
     await assert.rejects(saveEditor(root, assetChange(saved, { route: 'antigravity' })), /不支持的字段/);
     await assert.rejects(saveEditor(root, assetChange(saved, { route: 'codex' })), /不支持的字段/);
 
-    const customCli = {
+    const missingCli = {
+        id: 'missing-cli',
+        label: '未安装工具',
+        formats: ['image'],
+        executable: 'nonexistent-custom-bin-xyz',
+        buildInvocation: ({ outputPath }) => ({ args: [outputPath] })
+    };
+    const installedCli = {
         id: 'custom-cli',
         label: '自定义生图',
         formats: ['image'],
-        executable: 'custom-bin',
+        executable: process.execPath,
         buildInvocation: ({ outputPath }) => ({ args: [outputPath] })
     };
-    const withCustom = await readEditor(root, { builtins: { codex: false }, clis: [customCli] });
-    assert.equal(withCustom.config.clis.some((entry) => entry.id === 'codex'), false);
-    assert.ok(withCustom.config.clis.some((entry) => entry.id === 'custom-cli'));
+    const withLocal = await readEditor(root, { builtins: { codex: false }, clis: [missingCli, installedCli] });
+    assert.equal(withLocal.config.clis.some((entry) => entry.id === 'codex'), false);
+    assert.equal(withLocal.config.clis.some((entry) => entry.id === 'missing-cli'), false);
+    assert.ok(withLocal.config.clis.some((entry) => entry.id === 'custom-cli'));
+
+    const withNone = await readEditor(root, { detect: () => false });
+    assert.deepEqual(withNone.config.clis, []);
+    assert.deepEqual(withNone.config.supportedFormats, ['image', 'svg']);
+    assert.equal(withNone.config.defaultRoute, null);
 });
 
 test('editor: bad descriptions, sizes, sources, formats and chapters fail before writes', async (t) => {
@@ -113,12 +126,12 @@ test('editor: two tabs and a running producer cannot overwrite each other', asyn
 test('editor: profile save affects derived job dimensions and invalidates existing jobs', async (t) => {
     const root = await fixture(t);
     const state = await readEditor(root);
-    const old = await prepare(root, 'move.1.art');
+    const old = await prepare(root, 'move.1.art', { detectLocal: false });
     const profile = { ...state.catalog.profiles.skill, canvas: [512, 512], exports: [48, 96], prompt: '柔和蜡笔，简洁构图。' };
     await assert.rejects(saveEditor(root, { revision: state.revision, action: 'save-profile', id: 'skill', profile: { ...profile, exports: [48, 48] } }), /导出/);
     await saveEditor(root, { revision: state.revision, action: 'save-profile', id: 'skill', profile });
     await assert.rejects(checkCurrent(root, old), /过期/);
-    const job = await prepare(root, 'move.1.art');
+    const job = await prepare(root, 'move.1.art', { detectLocal: false });
     assert.deepEqual(job.spec.canvas, [512, 512]);
     assert.deepEqual(job.spec.exports, [48, 96]);
     assert.ok(job.prompt.includes(profile.prompt));

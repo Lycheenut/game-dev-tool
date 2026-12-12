@@ -6,8 +6,9 @@ import { localPath, readJob, checkCurrent } from './pipeline.mjs';
 import { createCliGenerator } from './cli-runner.mjs';
 import { codexGenerator } from './codex.mjs';
 import { antigravityGenerator } from './antigravity.mjs';
+import { dreaminaGenerator } from './dreamina.mjs';
 
-const builtinGenerators = [codexGenerator, antigravityGenerator];
+const builtinGenerators = [codexGenerator, antigravityGenerator, dreaminaGenerator];
 
 export async function loadProjectAssetConfig(root, opts) {
     if (opts.configFile === false || !opts.configFile) return {};
@@ -40,6 +41,7 @@ export async function resolveCliRegistry(root, options = {}) {
     const builtins = {
         codex: true,
         antigravity: true,
+        'dreamina-canvas': true,
         ...(fileConfig.builtins && typeof fileConfig.builtins === 'object' ? fileConfig.builtins : {}),
         ...(opts.builtins ?? {})
     };
@@ -57,24 +59,42 @@ export async function resolveCliRegistry(root, options = {}) {
             : createCliGenerator(entry);
         map.set(generator.id, generator);
     }
-    const clis = [...map.values()];
-    if (!clis.length) throw new Error('至少需要启用一个生成 CLI 工具。');
+    const configuredClis = [...map.values()];
+    let clis = configuredClis;
+    if (opts.detectLocal !== false) {
+        const detector = opts.detect ?? ((cli) => (typeof cli.isAvailable === 'function' ? cli.isAvailable() : true));
+        const checks = await Promise.all(configuredClis.map(async (cli) => {
+            try { return [cli, Boolean(await detector(cli))]; }
+            catch { return [cli, false]; }
+        }));
+        clis = checks.filter(([, available]) => available).map(([cli]) => cli);
+    }
 
-    const supportedFormats = ['image', 'svg'].filter((format) => clis.some((cli) => cli.formats.includes(format)));
-    const defaultFormat = opts.defaultFormat ?? fileConfig.defaultFormat ?? supportedFormats[0];
+    const supportedFormats = ['image', 'svg'];
+    const defaultFormat = opts.defaultFormat ?? fileConfig.defaultFormat ?? 'image';
     if (!supportedFormats.includes(defaultFormat)) {
         throw new Error(`默认生成方式不可用：${defaultFormat}`);
     }
-    const defaultRoute = opts.defaultRoute ?? fileConfig.defaultRoute ?? clis.find((cli) => cli.formats.includes(defaultFormat))?.id;
-    if (!clis.some((cli) => cli.id === defaultRoute && cli.formats.includes(defaultFormat))) {
-        throw new Error(`默认生成工具不可用或不支持 ${defaultFormat}：${defaultRoute}`);
+    const requestedDefaultRoute = opts.defaultRoute ?? fileConfig.defaultRoute ?? null;
+    let defaultRoute = null;
+    if (requestedDefaultRoute) {
+        if (clis.some((cli) => cli.id === requestedDefaultRoute && cli.formats.includes(defaultFormat))) {
+            defaultRoute = requestedDefaultRoute;
+        } else if (opts.detectLocal === false) {
+            throw new Error(`默认生成工具不可用或不支持 ${defaultFormat}：${requestedDefaultRoute}`);
+        } else {
+            defaultRoute = clis.find((cli) => cli.formats.includes(defaultFormat))?.id ?? null;
+        }
+    } else {
+        defaultRoute = clis.find((cli) => cli.formats.includes(defaultFormat))?.id ?? null;
     }
 
-    const get = (id) => map.get(id) ?? null;
+    const activeMap = new Map(clis.map((cli) => [cli.id, cli]));
+    const get = (id) => activeMap.get(id) ?? null;
     const forFormat = (format) => clis.filter((cli) => cli.formats.includes(format));
     const supports = (id, format) => Boolean(get(id)?.formats.includes(format));
-    const getByAttemptProvider = (provider) => clis.find((cli) => cli.attemptProvider === provider) ?? null;
-    const getByProvenanceProvider = (provider) => clis.find((cli) => cli.formats.some((format) => cli.providerFor(format) === provider)) ?? null;
+    const getByAttemptProvider = (provider) => configuredClis.find((cli) => cli.attemptProvider === provider) ?? null;
+    const getByProvenanceProvider = (provider) => configuredClis.find((cli) => cli.formats.some((format) => cli.providerFor(format) === provider)) ?? null;
     const describe = () => clis.map(({ id, label, formats, hasStatus, supportsCollect, statusLabels }) => ({
         id, label, formats: [...formats], hasStatus, supportsCollect, statusLabels: { ...statusLabels }
     }));

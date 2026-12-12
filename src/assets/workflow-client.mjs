@@ -12,7 +12,7 @@ const backdrops = [
 ];
 const options = (items, value) => items.map(([id, name]) => `<option value="${escape(id)}" ${id === value ? 'selected' : ''}>${escape(name)}</option>`).join('');
 
-export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, onRequestRefine, beforeGenerate, canSaveVersion, notify, confirm: confirmFn }) {
+export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDraft, onChange, onRequestRefine, beforeGenerate, canSaveVersion, notify, confirm: confirmFn }) {
     const normalizedBase = basePath.replace(/\/$/, '');
     const imageUrl = (job, edge) => `${normalizedBase}/image?job=${encodeURIComponent(job.id)}&edge=${edge}`;
     let state = { jobs: [], states: {}, masters: {}, published: {} }, asset, busy = false, cli = null, lastSnapshot = '', activeRoute = 'codex', formatOverride = null;
@@ -33,6 +33,49 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
         const pad = (value) => String(value).padStart(2, '0');
         return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
     };
+
+    async function copyToClipboard(text) {
+        if (navigator.clipboard?.writeText) {
+            try { await navigator.clipboard.writeText(text); return; } catch { }
+        }
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.append(area);
+        area.select();
+        const ok = document.execCommand('copy');
+        area.remove();
+        if (!ok) throw new Error('浏览器未允许写入剪贴板，请手动展开需求快照复制。');
+    }
+
+    function buildPromptText(currentAsset, currentDraft) {
+        const data = getData();
+        const profile = data.catalog.profiles[currentAsset.profile];
+        const canvas = currentAsset.canvas ?? profile.canvas;
+        const colors = data.colors ?? {};
+        const primaryColors = [colors.primary, colors.secondary, colors.surface].filter(Boolean);
+        const colorSummary = (primaryColors.length ? primaryColors : Object.values(colors).slice(0, 3)).join('、');
+        const stage = currentDraft.stage ?? 'production';
+        const format = currentAsset.format ?? data.config?.defaultFormat ?? 'image';
+        const references = [];
+        if (currentDraft.parent) references.push({ role: 'edit-target' });
+        if (currentDraft.styleReference === 'master' && state.masters[profile.style]) references.push({ role: 'style-reference' });
+        const correction = currentDraft.correction?.trim() ?? '';
+        return [
+            `用途：${currentAsset.profile} 资产，${stage === 'explore' ? '视觉探索候选' : '独立交付候选'}。`,
+            `主体与画面要求：${currentAsset.brief}`,
+            `视觉语言：${profile.prompt}`,
+            '仅交付当前资产本身；其他资产、文字、动态数值与交互状态由程序组合，不绘制整套使用界面。',
+            `画布：${canvas.join('x')}。背景：${profile.background === 'transparent' ? '真实透明，保留柔和半透明边缘' : '完整不透明背景'}。`,
+            `主色参考：${colorSummary}；文本与数字不入画。`,
+            ...references.map((ref, index) => `参考图 ${index + 1}：${ref.role === 'edit-target' ? '要修改的原图，保留未要求修改的形状、材质、光源和构图' : '仅作为风格与材质参考，主体按本任务要求'}。`),
+            ...(correction ? [`本次只修改：${correction}`] : []),
+            ...(format === 'svg' ? ['输出格式：请直接输出单个完整 <svg> 源码（显式设置 width、height 与 viewBox，仅使用呈现属性与基础矢量元素，不包含脚本、外部资源、文字或滤镜）。'] : []),
+            '无文字、数字、水印或棋盘格背景。主体轮廓完整，小尺寸关键部件清晰。'
+        ].join('\n');
+    }
     const jobsFor = (id) => state.jobs.filter((job) => job.spec.assetId === id).reverse();
 
     const cliMeta = (id) => (getData()?.config?.clis ?? []).find((entry) => entry.id === id);
@@ -176,7 +219,7 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
                     <span>时间：${escape(formatTime(job.createdAt))}</span>
                     <span>类型：${escape(formatLabels[job.spec.format ?? 'image'] ?? job.spec.format)}</span>
                     <span>工具：${escape(cliMeta(job.spec.route)?.label ?? job.spec.route)}</span>
-                    <span>${job.spec.stage === 'production' ? '交付候选' : '视觉探索'}</span>
+                    <span>用途：${job.spec.stage === 'production' ? '交付候选' : '视觉探索'}</span>
                     ${hasStyleRef ? '<span>已附风格参考</span>' : ''}
                 </div>
                 ${job.approval ? `<p class="candidate-item__note">${job.status === 'approved' ? '保存时间' : '退回时间'}：${escape(formatTime(job.approval.at))}${job.approval.note ? ` · ${escape(job.approval.note)}` : ''}</p>` : ''}
@@ -185,6 +228,9 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
                 ${attemptErrors.map((message) => `<p class="candidate-item__error">${escape(message)}</p>`).join('')}
                 <details class="candidate-item__prompt" data-prompt-job="${escape(job.id)}" ${draft.openPrompts.has(job.id) ? 'open' : ''}>
                     <summary>需求快照</summary>
+                    <div class="candidate-item__prompt-actions">
+                        <button type="button" class="button button--ghost button--sm" data-copy-prompt="${escape(job.id)}">复制提示词</button>
+                    </div>
                     <pre>${escape(job.prompt)}</pre>
                 </details>
             </div>
@@ -244,8 +290,8 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
                 <div class="stage-canvas-wrap">
                     <div class="${backdropClass}"${backdropStyle}>
                         ${selected?.preview
-                            ? `<img src="${escape(selected.preview)}" alt="候选 ${escape(selected.id)}">`
-                            : `<div class="stage-empty">${selected ? (selected.active ? '生成中…' : '无预览图') : '暂无候选'}<br><button type="button" class="button button--primary button--sm" id="stage-go-generate">前往生成候选</button></div>`}
+                ? `<img src="${escape(selected.preview)}" alt="候选 ${escape(selected.id)}">`
+                : `<div class="stage-empty">${selected ? (selected.active ? '生成中…' : '无预览图') : '暂无候选'}<br><button type="button" class="button button--primary button--sm" id="stage-go-generate">前往生成候选</button></div>`}
                     </div>
                     ${selected?.preview ? `<div class="stage-toolbar">
                         <div class="backdrop-switcher" role="group" aria-label="检查底色">
@@ -259,9 +305,9 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
                 </div>
                 ${selected?.preview && draft.sizesOpen ? `<div class="sizes-strip">
                     <div class="sizes">${selected.spec.exports.map((edge) => {
-                        const ratio = edge / Math.max(...selected.spec.canvas);
-                        return `<figure><img src="${imageUrl(selected, edge)}" width="${Math.round(selected.spec.canvas[0] * ratio)}" height="${Math.round(selected.spec.canvas[1] * ratio)}" alt="${edge}px 预览"><figcaption>${edge}px</figcaption></figure>`;
-                    }).join('')}</div>
+                    const ratio = edge / Math.max(...selected.spec.canvas);
+                    return `<figure><img src="${imageUrl(selected, edge)}" width="${Math.round(selected.spec.canvas[0] * ratio)}" height="${Math.round(selected.spec.canvas[1] * ratio)}" alt="${edge}px 预览"><figcaption>${edge}px</figcaption></figure>`;
+                }).join('')}</div>
                 </div>` : ''}
                 ${selected ? `<div class="stage-decision">
                     <div class="stage-decision__meta">
@@ -309,10 +355,11 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
                     ${parent ? `<figure class="reference-preview wide"><div class="preview"><img src="${escape(parent.preview)}" alt="参考原图 ${escape(parent.id)}"></div><figcaption><span>参考原图 · ${escape(parent.id)}</span><button type="button" class="button button--ghost button--sm" id="clear-parent">清除</button></figcaption></figure>` : ''}
                     <label class="dev-field wide">本次修改要求<textarea class="setup-field__input" name="correction" rows="4" placeholder="填写修改要求（需选择参考原图）">${escape(draft.correction)}</textarea></label>
                 </div>
-                ${!matchingClis.length ? `<div class="callout callout--danger">当前没有支持“${escape(formatLabels[effectiveFormat] ?? effectiveFormat)}”的已启用生成工具。</div>` : ''}
+                ${!matchingClis.length ? `<div class="callout callout--danger">当前未在本地检测到支持“${escape(formatLabels[effectiveFormat] ?? effectiveFormat)}”的 CLI 工具；可点击下方“复制提示词”前往网页端平台（如 Google Flow）生成。</div>` : ''}
                 ${blockingJob ? `<div class="callout callout--danger" id="generation-block">${blockingJob.active ? '当前有任务进行中' : '请先处理左侧未结束任务'}<br><code class="job-id">${escape(blockingJob.id)}</code><br><button class="button button--ghost button--sm" type="button" id="show-blocking-job">${blockingJob.active ? '查看进行中的任务' : '定位未结束任务'}</button></div>` : ''}
             </div>
             <div class="inspector-footer">
+                <button class="button button--secondary" type="button" id="copy-prompt">复制提示词</button>
                 <button class="button button--primary" type="submit" ${blockingJob || !matchingClis.length ? 'disabled' : ''} ${blockingJob ? 'aria-describedby="generation-block"' : ''}>${jobs.length ? '生成新候选' : '生成第一个候选'}</button>
             </div>
         </form>`;
@@ -345,6 +392,17 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
             detailsEl.addEventListener('toggle', () => {
                 if (detailsEl.open) draft.openPrompts.add(detailsEl.dataset.promptJob);
                 else draft.openPrompts.delete(detailsEl.dataset.promptJob);
+            });
+        });
+        stagePanel.querySelectorAll('[data-copy-prompt]').forEach((btn) => {
+            btn.addEventListener('click', async (event) => {
+                event.stopPropagation();
+                const target = jobs.find((entry) => entry.id === btn.dataset.copyPrompt);
+                if (!target) return;
+                try {
+                    await copyToClipboard(target.prompt);
+                    notify('已复制需求快照', 'success');
+                } catch (error) { notify(error.message, 'error'); }
             });
         });
         stagePanel.querySelectorAll('[data-delete-job]').forEach((btn) => {
@@ -386,6 +444,16 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, onChange, 
         genPanel.querySelector('#show-blocking-job')?.addEventListener('click', () => {
             draft.job = blockingJob.id;
             render(asset);
+        });
+        genPanel.querySelector('#copy-prompt')?.addEventListener('click', async () => {
+            const values = Object.fromEntries(new FormData(genPanel.querySelector('#generation-form')));
+            if (values.correction?.trim() && !values.parent) { notify('请先选择参考原图', 'error'); return; }
+            const currentAsset = getAssetDraft?.() ?? asset;
+            if (!currentAsset) return;
+            try {
+                await copyToClipboard(buildPromptText(currentAsset, { ...draft, ...values }));
+                notify('已复制完整提示词', 'success');
+            } catch (error) { notify(error.message, 'error'); }
         });
         genPanel.querySelector('#generation-form').onsubmit = (event) => {
             event.preventDefault();

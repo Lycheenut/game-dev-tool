@@ -144,6 +144,27 @@ export async function checkCurrent(root, job, options = {}) {
     return asset;
 }
 
+export function buildAssetPrompt({ asset, profile, colors, stage = 'production', format, references = [], correction = '', includeFormatRules = false }) {
+    const canvas = asset.canvas ?? profile.canvas;
+    const resolvedFormat = format ?? asset.format ?? 'image';
+    const primaryColors = [colors.primary, colors.secondary, colors.surface].filter(Boolean);
+    const colorSummary = (primaryColors.length ? primaryColors : Object.values(colors).slice(0, 3)).join('、');
+    return [
+        `用途：${asset.profile} 资产，${stage === 'explore' ? '视觉探索候选' : '独立交付候选'}。`,
+        `主体与画面要求：${asset.brief}`,
+        `视觉语言：${profile.prompt}`,
+        '仅交付当前资产本身；其他资产、文字、动态数值与交互状态由程序组合，不绘制整套使用界面。',
+        `画布：${canvas.join('x')}。背景：${profile.background === 'transparent' ? '真实透明，保留柔和半透明边缘' : '完整不透明背景'}。`,
+        `主色参考：${colorSummary}；文本与数字不入画。`,
+        ...references.map((ref, index) => `参考图 ${index + 1}：${ref.role === 'edit-target' ? '要修改的原图，保留未要求修改的形状、材质、光源和构图' : '仅作为风格与材质参考，主体按本任务要求'}。`),
+        ...(correction ? [`本次只修改：${correction}`] : []),
+        ...(includeFormatRules && resolvedFormat === 'svg'
+            ? ['输出格式：请直接输出单个完整 <svg> 源码（显式设置 width、height 与 viewBox，仅使用呈现属性与基础矢量元素，不包含脚本、外部资源、文字或滤镜）。']
+            : []),
+        '无文字、数字、水印或棋盘格背景。主体轮廓完整，小尺寸关键部件清晰。'
+    ].join('\n');
+}
+
 export async function prepare(root, assetId, options = {}) {
     const opts = normalizeAssetOptions(options);
     const registry = await getRegistry(root, opts);
@@ -188,18 +209,16 @@ export async function prepare(root, assetId, options = {}) {
     const id = `${assetId}-${fingerprint.slice(0, 10)}-${randomUUID().slice(0, 8)}`;
     const directory = jobDirectory(root, id, opts);
     await mkdir(directory, { recursive: true });
-    const primaryColors = [project.colors.primary, project.colors.secondary, project.colors.surface].filter(Boolean);
-    const colorSummary = (primaryColors.length ? primaryColors : Object.values(project.colors).slice(0, 3)).join('、');
-    const prompt = [
-        `用途：${asset.profile} 资产，${stage === 'explore' ? '视觉探索候选' : '独立交付候选'}。`,
-        `主体与画面要求：${spec.brief}`, `视觉语言：${spec.stylePrompt}`,
-        '仅交付当前资产本身；其他资产、文字、动态数值与交互状态由程序组合，不绘制整套使用界面。',
-        `画布：${spec.canvas.join('x')}。背景：${spec.background === 'transparent' ? '真实透明，保留柔和半透明边缘' : '完整不透明背景'}。`,
-        `主色参考：${colorSummary}；文本与数字不入画。`,
-        ...spec.references.map((ref, index) => `参考图 ${index + 1}：${ref.role === 'edit-target' ? '要修改的原图，保留未要求修改的形状、材质、光源和构图' : '仅作为风格与材质参考，主体按本任务要求'}。`),
-        ...(spec.correction ? [`本次只修改：${spec.correction}`] : []),
-        '无文字、数字、水印或棋盘格背景。主体轮廓完整，小尺寸关键部件清晰。'
-    ].join('\n');
+    const prompt = buildAssetPrompt({
+        asset,
+        profile,
+        colors: project.colors,
+        stage,
+        format,
+        references: spec.references,
+        correction: spec.correction,
+        includeFormatRules: false
+    });
     const job = {
         id, name: asset.name, fingerprint, spec, prompt,
         source: { file: asset.source, heading: asset.heading ?? null, sha256: digest(await readFile(localPath(root, asset.source))) },
@@ -255,7 +274,7 @@ export async function decide(root, id, { reviewer, reject = false, note = '', ma
     if (job.spec.maskHash) {
         await writeFile(localPath(root, `${target}/mask.png`), await readFile(path.join(jobDirectory(root, id, opts), 'mask.png')));
     }
-    const registry = await getRegistry(root, opts);
+    const registry = await getRegistry(root, { ...opts, detectLocal: false });
     const generator = registry.getByProvenanceProvider(job.provenance?.provider);
     for (const file of generator?.archiveFiles ?? []) {
         try { await writeFile(localPath(root, `${target}/${file}`), await readFile(path.join(jobDirectory(root, id, opts), file))); }

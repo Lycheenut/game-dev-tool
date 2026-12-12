@@ -1945,6 +1945,12 @@ textarea:focus-visible {
     color: var(--text-secondary);
 }
 
+.candidate-item__prompt-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 6px;
+}
+
 .candidate-item__prompt pre {
     margin: 6px 0 0;
     padding: 8px;

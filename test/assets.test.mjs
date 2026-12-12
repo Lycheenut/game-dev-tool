@@ -6,6 +6,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import {
     readProject,
+    buildAssetPrompt,
     prepare,
     importCandidate,
     decide,
@@ -26,6 +27,9 @@ import {
     collectCodex,
     runAntigravity,
     collectAntigravity,
+    selectDreaminaRatio,
+    runDreamina,
+    collectDreamina,
     createCliGenerator,
     resolveCliRegistry,
     runCli,
@@ -57,8 +61,9 @@ async function fixture(t) {
 }
 const picture = (color = '#63BDE6') => sharp({ create: { width: 128, height: 128, channels: 4, background: color } }).png().toBuffer();
 const jsonResponse = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json', 'x-request-id': 'test-request' } });
+const prep = (root, id, options = {}) => prepare(root, id, { detectLocal: false, ...options });
 async function approved(t, root, id = 'move.1.art', options = {}) {
-    const job = await prepare(root, id, options);
+    const job = await prep(root, id, options);
     await importCandidate(root, job.id, await picture());
     return decide(root, job.id, { reviewer: 'test-reviewer', master: options.stage !== 'production' });
 }
@@ -76,33 +81,33 @@ test('asset jobs: identical recipe reuses work; numerical doc edits do not regen
     const catalog = await readJson(path.join(root, 'art/catalog.json'));
     catalog.assets[0].needsBrief = true;
     await saveJson(path.join(root, 'art/catalog.json'), catalog);
-    const first = await prepare(root, 'move.1.art');
+    const first = await prep(root, 'move.1.art');
     await checkCurrent(root, first);
     await writeFile(path.join(root, 'moves.md'), '## 拥抱\n费用：3\n', 'utf8');
-    assert.equal((await prepare(root, 'move.1.art')).id, first.id);
-    assert.notEqual((await prepare(root, 'move.1.art', { variant: '2' })).id, first.id);
-    await assert.rejects(prepare(root, '../x'), /未知/);
+    assert.equal((await prep(root, 'move.1.art')).id, first.id);
+    assert.notEqual((await prep(root, 'move.1.art', { variant: '2' })).id, first.id);
+    await assert.rejects(prep(root, '../x'), /未知/);
     assert.throws(() => readJob(root, '../../x'), /无效/);
     catalog.assets[0].brief = ' ';
     await saveJson(path.join(root, 'art/catalog.json'), catalog);
-    await assert.rejects(prepare(root, 'move.1.art'), /画面描述/);
+    await assert.rejects(prep(root, 'move.1.art'), /画面描述/);
 });
 
 test('asset style references: optional for production, only explicitly referenced jobs follow master changes', async (t) => {
     const root = await fixture(t);
-    const independent = await prepare(root, 'move.1.art', { stage: 'production' });
+    const independent = await prep(root, 'move.1.art', { stage: 'production' });
     assert.deepEqual(independent.spec.references, []);
     await importCandidate(root, independent.id, await picture());
     await decide(root, independent.id, { reviewer: 'test' });
     await release(root, 'without-reference', [independent.id], 'test');
-    await assert.rejects(prepare(root, 'move.1.art', { stage: 'production', styleReference: 'master' }), /参考/);
+    await assert.rejects(prep(root, 'move.1.art', { stage: 'production', styleReference: 'master' }), /参考/);
     const master = await approved(t, root);
-    const job = await prepare(root, 'move.2.art', { stage: 'production', styleReference: 'master' });
+    const job = await prep(root, 'move.2.art', { stage: 'production', styleReference: 'master' });
     assert.equal(job.spec.references[0].sha256, master.sha256);
-    const withoutReference = await prepare(root, 'move.2.art', { stage: 'production' });
+    const withoutReference = await prep(root, 'move.2.art', { stage: 'production' });
     assert.deepEqual(withoutReference.spec.references, []);
     assert.notEqual(withoutReference.id, job.id);
-    const newMaster = await prepare(root, 'move.1.art', { variant: '2' });
+    const newMaster = await prep(root, 'move.1.art', { variant: '2' });
     await importCandidate(root, newMaster.id, await picture('#FF0000'));
     await decide(root, newMaster.id, { reviewer: 'test-reviewer', master: true });
     await assert.rejects(checkCurrent(root, job), /母版/);
@@ -130,7 +135,7 @@ test('asset repair: mask preserves original pixels and feathers in premultiplied
 
 test('asset approvals: actual provenance and stale recipe checks', async (t) => {
     const root = await fixture(t);
-    const job = await prepare(root, 'move.1.art');
+    const job = await prep(root, 'move.1.art');
     const candidate = await importCandidate(root, job.id, await picture(), { provider: 'krita', model: null });
     assert.equal(candidate.provenance.model, null);
     const catalog = await readJson(path.join(root, 'art/catalog.json'));
@@ -143,7 +148,7 @@ test('asset releases: approval gates publishing without game-integration metadat
     const root = await fixture(t);
     const master = await approved(t, root);
     await assert.rejects(release(root, 'bad', [master.id], 'test'), /production/);
-    const pending = await prepare(root, 'move.1.art', { stage: 'production' });
+    const pending = await prep(root, 'move.1.art', { stage: 'production' });
     await assert.rejects(release(root, 'unapproved', [pending.id], 'test'), /已审核/);
     const first = await approved(t, root, 'move.1.art', { stage: 'production' });
     assert.equal(Object.hasOwn(first, 'maturity'), false);
@@ -164,7 +169,7 @@ test('asset releases: approval gates publishing without game-integration metadat
 
 test('ComfyUI adapter: API workflow submission, pending history and single output collection', async (t) => {
     const root = await fixture(t);
-    const job = await prepare(root, 'move.1.art');
+    const job = await prep(root, 'move.1.art');
     const workflow = path.join(root, 'workflow.json');
     await saveJson(workflow, { 1: { class_type: 'CLIPTextEncode', inputs: { text: '{{prompt}}' } }, 2: { class_type: 'SaveImage', inputs: {} } });
     await submitComfy(root, job.id, workflow, {
@@ -190,7 +195,7 @@ test('asset review: prompts are escaped, candidate images are embedded, configur
     const catalog = await readJson(path.join(root, 'art/catalog.json'));
     catalog.assets[0].brief = '<script>alert("bad")</script>';
     await saveJson(path.join(root, 'art/catalog.json'), catalog);
-    const job = await prepare(root, 'move.1.art');
+    const job = await prep(root, 'move.1.art');
     await importCandidate(root, job.id, await picture());
     const html = await renderReview(root, { projectName: 'SampleGame', profileLabels: { skill: '技能插图' } });
     assert.ok(html.includes('SampleGame · 资产评审'));
@@ -220,7 +225,7 @@ async function cliOutput(directory, options = {}) {
 
 test('Codex adapter: native CLI contract, exact output collection and truthful model provenance', async (t) => {
     const root = await fixture(t);
-    const job = await prepare(root, 'move.1.art');
+    const job = await prep(root, 'move.1.art');
     let calls = 0;
     const options = {
         status: cliStatus,
@@ -246,7 +251,7 @@ test('Codex adapter: native CLI contract, exact output collection and truthful m
 
 test('Codex adapter: login failure does not consume a job, uncertain runs are never resubmitted', async (t) => {
     const root = await fixture(t);
-    const job = await prepare(root, 'move.1.art');
+    const job = await prep(root, 'move.1.art');
     await assert.rejects(runCodex(root, job.id, { status: async () => ({ authenticated: false }) }), /ChatGPT 登录/);
     assert.equal((await readJob(root, job.id)).status, 'prepared');
     let calls = 0;
@@ -261,7 +266,7 @@ test('Codex adapter: login failure does not consume a job, uncertain runs are ne
 
 test('Codex adapter: output outside the contracted task path is rejected', async (t) => {
     const root = await fixture(t);
-    const job = await prepare(root, 'move.1.art');
+    const job = await prep(root, 'move.1.art');
     await assert.rejects(runCodex(root, job.id, {
         status: cliStatus,
         execute: async ({ directory }) => {
@@ -277,7 +282,7 @@ test('Codex edits: reference order, mask attachment and protected pixels survive
     const parent = await approved(t, root);
     const maskFile = path.join(root, 'mask.png');
     await writeFile(maskFile, await picture());
-    const job = await prepare(root, 'move.1.art', { stage: 'production', styleReference: 'master', edit: parent.id, mask: maskFile });
+    const job = await prep(root, 'move.1.art', { stage: 'production', styleReference: 'master', edit: parent.id, mask: maskFile });
     const result = await runCodex(root, job.id, {
         status: cliStatus,
         execute: async ({ directory, args }) => {
@@ -293,16 +298,16 @@ test('Codex edits: reference order, mask attachment and protected pixels survive
 
 test('Codex batches: enforce cap before work, skip existing outputs and stop on first failure', async (t) => {
     const root = await fixture(t);
-    const first = await prepare(root, 'move.1.art');
-    const second = await prepare(root, 'move.2.art');
+    const first = await prep(root, 'move.1.art');
+    const second = await prep(root, 'move.2.art');
     let calls = 0;
     const run = async () => { calls++; throw new Error('stop'); };
-    await assert.rejects(runBatch(root, [first.id, second.id], 1, { run }), /上限/);
+    await assert.rejects(runBatch(root, [first.id, second.id], 1, { run, detectLocal: false }), /上限/);
     assert.equal(calls, 0);
-    await assert.rejects(runBatch(root, [first.id, second.id], 2, { run }), /stop/);
+    await assert.rejects(runBatch(root, [first.id, second.id], 2, { run, detectLocal: false }), /stop/);
     assert.equal(calls, 1);
     await importCandidate(root, first.id, await picture());
-    await runBatch(root, [first.id], 1, { run });
+    await runBatch(root, [first.id], 1, { run, detectLocal: false });
     assert.equal(calls, 1);
 });
 
@@ -338,7 +343,7 @@ async function agyOutput(directory, options = {}) {
 
 test('Antigravity adapter: CLI contract, exact output collection and truthful model provenance', async (t) => {
     const root = await fixture(t);
-    const job = await prepare(root, 'move.1.art', { route: 'antigravity' });
+    const job = await prep(root, 'move.1.art', { route: 'antigravity' });
     let calls = 0;
     const options = {
         status: agyStatus,
@@ -372,7 +377,7 @@ test('Antigravity adapter: CLI contract, exact output collection and truthful mo
 
 test('Antigravity adapter: login failure does not consume a job, uncertain runs are never resubmitted', async (t) => {
     const root = await fixture(t);
-    const job = await prepare(root, 'move.1.art', { route: 'antigravity' });
+    const job = await prep(root, 'move.1.art', { route: 'antigravity' });
     await assert.rejects(runAntigravity(root, job.id, { status: async () => ({ authenticated: false }) }), /Antigravity 登录/);
     assert.equal((await readJob(root, job.id)).status, 'prepared');
     let calls = 0;
@@ -387,7 +392,7 @@ test('Antigravity adapter: login failure does not consume a job, uncertain runs 
 
 test('Antigravity adapter: output outside the contracted task path is rejected', async (t) => {
     const root = await fixture(t);
-    const job = await prepare(root, 'move.1.art', { route: 'antigravity' });
+    const job = await prep(root, 'move.1.art', { route: 'antigravity' });
     await assert.rejects(runAntigravity(root, job.id, {
         status: agyStatus,
         execute: async ({ directory }) => {
@@ -403,7 +408,7 @@ test('Antigravity edits: reference paths, mask attachment and protected pixels s
     const parent = await approved(t, root);
     const maskFile = path.join(root, 'mask.png');
     await writeFile(maskFile, await picture());
-    const job = await prepare(root, 'move.1.art', { route: 'antigravity', stage: 'production', styleReference: 'master', edit: parent.id, mask: maskFile });
+    const job = await prep(root, 'move.1.art', { route: 'antigravity', stage: 'production', styleReference: 'master', edit: parent.id, mask: maskFile });
     const result = await runAntigravity(root, job.id, {
         status: agyStatus,
         execute: async ({ directory, prompt }) => {
@@ -430,10 +435,11 @@ test('Antigravity process: UTF-8 prompt travels safely via argv and output strea
 
 test('Antigravity batches: runBatch accepts antigravity route jobs', async (t) => {
     const root = await fixture(t);
-    const first = await prepare(root, 'move.1.art', { route: 'antigravity' });
-    const second = await prepare(root, 'move.2.art', { route: 'antigravity' });
+    const first = await prep(root, 'move.1.art', { route: 'antigravity' });
+    const second = await prep(root, 'move.2.art', { route: 'antigravity' });
     const ran = [];
     const results = await runBatch(root, [first.id, second.id], 2, {
+        detectLocal: false,
         run: async (project, id) => {
             ran.push(id);
             return importCandidate(project, id, await picture(), { provider: 'antigravity-cli', model: null });
@@ -486,4 +492,132 @@ test('Custom CLI generator: minimal config, default collection, batch, archive a
     });
     const third = await prepare(root, 'move.1.art', { variant: 'bad', format: 'image', route: 'bad-path-cli', clis: [badGenerator] });
     await assert.rejects(runCli(root, third.id, { clis: [badGenerator] }), /文件路径/);
+});
+
+test('buildAssetPrompt: formats web-ready image and SVG prompts with references and corrections', () => {
+    const profile = { style: 'skills', canvas: [1024, 576], exports: [64], background: 'transparent', prompt: '手绘水彩' };
+    const asset = { id: 'a.1', profile: 'skill', format: 'image', brief: '一只蓝色小猫' };
+    const colors = { primary: '#63BDE6', secondary: '#72D6B7', surface: '#F8FDFF' };
+    const imagePrompt = buildAssetPrompt({
+        asset,
+        profile,
+        colors,
+        stage: 'production',
+        format: 'image',
+        references: [{ role: 'edit-target' }, { role: 'style-reference' }],
+        correction: '耳朵再大一点',
+        includeFormatRules: true
+    });
+    assert.match(imagePrompt, /1024x576/);
+    assert.match(imagePrompt, /参考图 1：要修改的原图/);
+    assert.match(imagePrompt, /参考图 2：仅作为风格与材质参考/);
+    assert.match(imagePrompt, /本次只修改：耳朵再大一点/);
+    assert.equal(imagePrompt.includes('<svg>'), false);
+
+    const svgPrompt = buildAssetPrompt({ asset, profile, colors, format: 'svg', includeFormatRules: true });
+    assert.match(svgPrompt, /<svg>/);
+});
+
+test('Dreamina Canvas adapter: ratio mapping, model selection, i2i uploads, recovery and credit confirmation', async (t) => {
+    assert.equal(selectDreaminaRatio([1024, 1024]), '1:1');
+    assert.equal(selectDreaminaRatio([1920, 1080]), '16:9');
+    assert.equal(selectDreaminaRatio([600, 800]), '3:4');
+
+    const root = await fixture(t);
+    const catalog = await readJson(path.join(root, 'art/catalog.json'));
+    catalog.profiles['transparent-skill'] = { ...catalog.profiles.skill, background: 'transparent' };
+    catalog.assets.push({ id: 'move.3.art', name: '透明拥抱', profile: 'transparent-skill', format: 'image', source: 'moves.md', heading: '拥抱', brief: '透明背景拥抱。' });
+    await saveJson(path.join(root, 'art/catalog.json'), catalog);
+
+    const dreaminaStatusOk = async () => ({ authenticated: true, version: 'dreamina-canvas 1.5.3', cli: { command: 'dreamina-canvas', prefix: [] } });
+    const makeExecutor = ({ isVip = false, confirmCredits = false, interruptAfterCreate = false, commands = [] } = {}) => async ({ args }) => {
+        commands.push(args);
+        const key = args.slice(0, 3).join(' ');
+        if (key.startsWith('canvas current')) return { code: 0, json: { ok: true, data: { currentCanvas: null } } };
+        if (key.startsWith('canvas create')) return { code: 0, json: { ok: true, data: { project: { projectId: 'proj-1' } } } };
+        if (key.startsWith('auth account')) return { code: 0, json: { ok: true, data: { isVip } } };
+        if (key.startsWith('resource upload')) return { code: 0, json: { ok: true, data: { resourceId: `res-${commands.length}` } } };
+        if (key.startsWith('node create')) {
+            if (confirmCredits) return { code: 10, json: { ok: false, data: { quote: { confirmationRequired: true } } } };
+            const submitIdx = args.indexOf('--submit-id');
+            return { code: 0, json: { ok: true, data: { node: { nodeId: 'node_1' }, submission: { submitId: args[submitIdx + 1] } }, meta: { requestId: 'req-1' } } };
+        }
+        if (key.startsWith('operation wait')) {
+            if (interruptAfterCreate) throw new Error('wait interrupted');
+            return { code: 0, json: { ok: true, data: { resources: [{ resourceId: 'res-final', state: 'SUCCEEDED' }] } } };
+        }
+        if (key.startsWith('resource download')) {
+            const outIdx = args.indexOf('--output');
+            await writeFile(args[outIdx + 1], await picture());
+            return { code: 0, json: { ok: true, data: { resourceId: 'res-final' } } };
+        }
+        throw new Error(`Unexpected command: ${args.join(' ')}`);
+    };
+
+    const opaqueJob = await prep(root, 'move.1.art', { route: 'dreamina-canvas' });
+    const opaqueCmds = [];
+    const opaqueRes = await runDreamina(root, opaqueJob.id, { status: dreaminaStatusOk, execCommand: makeExecutor({ isVip: false, commands: opaqueCmds }) });
+    assert.equal(opaqueRes.provenance.provider, 'dreamina-canvas-cli');
+    assert.equal(opaqueRes.provenance.model, 'seedream_5.0_lite');
+    const opaqueCreate = opaqueCmds.find((args) => args[0] === 'node');
+    assert.ok(opaqueCreate.includes('--mode'));
+    assert.equal(opaqueCreate[opaqueCreate.indexOf('--mode') + 1], 't2i');
+    assert.equal(opaqueCreate.includes('--background'), false);
+
+    const transJob = await prep(root, 'move.3.art', { route: 'dreamina-canvas' });
+    const transCmds = [];
+    const transRes = await runDreamina(root, transJob.id, { status: dreaminaStatusOk, execCommand: makeExecutor({ isVip: false, commands: transCmds }) });
+    assert.equal(transRes.provenance.model, 'seedream_5.5');
+    const transCreate = transCmds.find((args) => args[0] === 'node');
+    assert.equal(transCreate[transCreate.indexOf('--resolution') + 1], '1.5K');
+    assert.equal(transCreate[transCreate.indexOf('--background') + 1], 'transparent');
+
+    const parent = await approved(t, root, 'move.1.art', { variant: 'parent' });
+    const i2iJob = await prep(root, 'move.1.art', { route: 'dreamina-canvas', stage: 'production', styleReference: 'master', edit: parent.id });
+    const i2iCmds = [];
+    await assert.rejects(runDreamina(root, i2iJob.id, {
+        status: dreaminaStatusOk,
+        execCommand: makeExecutor({ interruptAfterCreate: true, commands: i2iCmds })
+    }), /interrupted/);
+    assert.equal((await readJob(root, i2iJob.id)).status, 'unknown');
+    const i2iCreate = i2iCmds.find((args) => args[0] === 'node');
+    assert.equal(i2iCreate[i2iCreate.indexOf('--mode') + 1], 'i2i');
+    assert.equal(i2iCreate.filter((arg) => arg === '--ref').length, 2);
+
+    const recovered = await collectDreamina(root, i2iJob.id, { cli: { command: 'dreamina-canvas', prefix: [] }, execCommand: makeExecutor() });
+    assert.equal(recovered.status, 'candidate');
+
+    const unauthJob = await prep(root, 'move.2.art', { route: 'dreamina-canvas' });
+    await assert.rejects(runDreamina(root, unauthJob.id, { status: async () => ({ authenticated: false }) }), /即梦登录/);
+    assert.equal((await readJob(root, unauthJob.id)).status, 'prepared');
+
+    await assert.rejects(runDreamina(root, unauthJob.id, { status: dreaminaStatusOk, execCommand: makeExecutor({ confirmCredits: true }) }), /积分消耗/);
+});
+
+test('Local CLI detection: default list includes codex/antigravity/dreamina-canvas and hides missing tools', async (t) => {
+    const root = await fixture(t);
+    const seen = [];
+    const onlyDreamina = await resolveCliRegistry(root, {
+        detect: (cli) => {
+            seen.push(cli.id);
+            return cli.id === 'dreamina-canvas';
+        }
+    });
+    assert.deepEqual(seen, ['codex', 'antigravity', 'dreamina-canvas']);
+    assert.deepEqual(onlyDreamina.clis.map((cli) => cli.id), ['dreamina-canvas']);
+    assert.equal(onlyDreamina.defaultRoute, 'dreamina-canvas');
+
+    const none = await resolveCliRegistry(root, { detect: () => false });
+    assert.deepEqual(none.clis, []);
+    assert.deepEqual(none.supportedFormats, ['image', 'svg']);
+    assert.equal(none.defaultRoute, null);
+
+    const real = await resolveCliRegistry(root, {
+        builtins: { codex: false, antigravity: false, 'dreamina-canvas': false },
+        clis: [
+            { id: 'missing-tool', label: 'Missing', executable: 'nonexistent-cli-bin-xyz', buildInvocation: () => ({ args: [] }) },
+            { id: 'node-tool', label: 'Node', executable: process.execPath, buildInvocation: () => ({ args: [] }) }
+        ]
+    });
+    assert.deepEqual(real.clis.map((cli) => cli.id), ['node-tool']);
 });

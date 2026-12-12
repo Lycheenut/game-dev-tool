@@ -5,7 +5,7 @@ A modular suite of browser and Node development tools for game projects:
 - **Dev Menu & Tool Registry (`createDevTools`, `mountDevMenu`)**: Unified `/dev` tool menu and router supporting built-in tools and host-injected custom tools (e.g. battle simulators).
 - **Config Tool (`newConfigTool`, `createConfigToolMiddleware`, `game-config-codegen`)**: Browser editor and TypeScript code generator for CSV tables and JSON constants.
 - **Design Workbook (`@lycheenut/game-dev-tool/design`)**: Schema-driven multi-book Markdown workbook editor with live preview, revision conflict checks, and deterministic Markdown export.
-- **Asset Workbench & Review (`@lycheenut/game-dev-tool/assets`, `game-asset-tool`)**: Asset catalog/style/color editor, image validation/normalization, extensible CLI generation workflow (`Codex CLI`, `Antigravity CLI`, or custom CLIs via `createCliGenerator` / `art/asset-tool.config.mjs`) & ComfyUI support, approval/release pipeline, and review page renderer.
+- **Asset Workbench & Review (`@lycheenut/game-dev-tool/assets`, `game-asset-tool`)**: Asset catalog/style/color editor, prompt export (`复制提示词` / `game-asset-tool prompt`), image validation/normalization, auto-detected local CLI generation workflow (`Codex CLI`, `Antigravity CLI`, `Dreamina Canvas CLI`, or custom CLIs via `createCliGenerator` / `art/asset-tool.config.mjs`) & ComfyUI support, approval/release pipeline, and review page renderer.
 
 ## Exports
 
@@ -69,7 +69,7 @@ devTools.register({
 ## CLI Binaries
 
 - `game-config-codegen --input public/config --output src/generated/config`
-- `game-asset-tool --project MyGame <command>` (`list`, `doctor`, `prepare`, `run`, `collect`, `batch`, `import`, `comfy-submit`, `comfy-collect`, `approve`, `reject`, `release`, `rollback`, `review`)
+- `game-asset-tool --project MyGame <command>` (`list`, `doctor`, `prompt`, `prepare`, `run`, `collect`, `batch`, `import`, `comfy-submit`, `comfy-collect`, `approve`, `reject`, `release`, `rollback`, `review`)
 
 ## Development
 

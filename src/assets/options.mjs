@@ -31,6 +31,8 @@ export function normalizeAssetOptions(raw = {}) {
         clis: Array.isArray(raw.clis) ? raw.clis : null,
         defaultFormat: raw.defaultFormat ?? null,
         defaultRoute: raw.defaultRoute ?? null,
-        registry: raw.registry ?? null
+        registry: raw.registry ?? null,
+        detectLocal: raw.detectLocal !== false,
+        detect: typeof raw.detect === 'function' ? raw.detect : null
     };
 }

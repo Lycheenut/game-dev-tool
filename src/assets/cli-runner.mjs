@@ -1,13 +1,29 @@
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createWriteStream } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile, access } from 'node:fs/promises';
 import path from 'node:path';
 import { assertId, readJob, saveJob, saveJson, jobDirectory, importCandidate, checkCurrent, withLock } from './pipeline.mjs';
 import { readInputs } from './providers.mjs';
 import { validateSvg } from './svg.mjs';
 
 const exec = promisify(execFile);
+
+export async function commandExists(command) {
+    if (typeof command !== 'string' || !command.trim()) return false;
+    const trimmed = command.trim();
+    if (path.isAbsolute(trimmed) || trimmed.includes('/') || trimmed.includes('\\')) {
+        try { await access(trimmed); return true; }
+        catch { return false; }
+    }
+    try {
+        const locator = process.platform === 'win32' ? 'where.exe' : 'which';
+        const { stdout } = await exec(locator, [trimmed], { windowsHide: true, timeout: 5000 });
+        return stdout.trim().length > 0;
+    } catch {
+        return false;
+    }
+}
 
 export function svgPromptLines(output) {
     return [
@@ -109,6 +125,15 @@ export function createCliGenerator(config) {
     async function resolveCli() {
         const resolved = typeof config.executable === 'function' ? await config.executable() : config.executable;
         return normalizeExecutable(resolved);
+    }
+
+    async function isAvailable() {
+        try {
+            const cli = await resolveCli();
+            return await commandExists(cli.command);
+        } catch {
+            return false;
+        }
     }
 
     async function checkStatus() {
@@ -249,6 +274,7 @@ export function createCliGenerator(config) {
         hasStatus,
         statusLabels: Object.freeze(statusLabels),
         archiveFiles: Object.freeze(archiveFiles),
+        isAvailable,
         checkStatus,
         run,
         collect

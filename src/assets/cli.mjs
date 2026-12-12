@@ -2,7 +2,7 @@
 import { parseArgs } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { readProject, listJobs, prepare, importCandidate, decide, release, activateRelease, withLock, jobDirectory } from './pipeline.mjs';
+import { readProject, listJobs, buildAssetPrompt, prepare, importCandidate, decide, release, activateRelease, withLock, jobDirectory } from './pipeline.mjs';
 import { submitComfy, collectComfy } from './providers.mjs';
 import { resolveCliRegistry, runCli, collectCli, runBatch } from './generators.mjs';
 import { writeReview } from './review.mjs';
@@ -27,11 +27,13 @@ try {
     const registry = !command || values.help
         ? await resolveCliRegistry(root, assetOptions).catch(() => resolveCliRegistry(root, { ...assetOptions, configFile: false, requireConfigFile: false }))
         : await resolveCliRegistry(root, assetOptions);
-    const routeList = registry.clis.map((cli) => cli.id).join('|');
+    const routeList = registry.clis.map((cli) => cli.id).join('|') || '(未检测到本地 CLI)';
     const label = values.project ? `${values.project} ` : '';
     const help = `${label}资产生产工具（在项目根目录运行，或通过 --root 指定）
   game-asset-tool list                         清单与最新任务
   game-asset-tool doctor                       检查 token、清单与接入环境
+  game-asset-tool prompt <asset>               导出完整提示词，便于复制到网页平台（如 Google Flow）
+    [--stage production|explore] [--format image|svg] [--styleReference master] [--edit <job> --correction "..."]
   game-asset-tool prepare <asset>              生成任务包，默认 explore
     --stage production --format image|svg --route ${routeList} --variant 2
     --styleReference master                    可选：附加已批准的类别风格参考
@@ -51,7 +53,7 @@ try {
 全局选项：--root <dir> --project <name> --config <file> --comfy-subfolder <name>
 任务包 .asset-work/jobs/<job>/ 含提示词、参考图与蒙版，可交给 Krita 或外部工具。
 配置文件：默认自动读取 art/asset-tool.config.mjs（可用 --config 指定）。
-环境变量：可选 CODEX_EXECUTABLE、ANTIGRAVITY_EXECUTABLE、COMFYUI_URL。CLI 使用现有登录状态，不读取 API 密钥。
+环境变量：可选 CODEX_EXECUTABLE、ANTIGRAVITY_EXECUTABLE、DREAMINA_CANVAS_EXECUTABLE、COMFYUI_URL。CLI 使用现有登录状态，不读取 API 密钥。
 相同配方复用现有任务；新候选用 --variant。批次必须明确次数上限，没有自动重试。`;
 
     if (!command || values.help) {
@@ -63,9 +65,37 @@ try {
             const job = jobs.filter((entry) => entry.spec.assetId === asset.id).at(-1);
             console.log(`${asset.id}\t${asset.name}\t${asset.format ?? 'image'}\t${job?.status ?? '未开始'}${job ? '\t' + job.id : ''}`);
         }
+    } else if (command === 'prompt') {
+        const project = await readProject(root, { ...assetOptions, registry });
+        const asset = project.assets.find((entry) => entry.id === args[0]);
+        if (!asset) throw new Error(`未知资产：${args[0]}`);
+        const profile = project.profiles[asset.profile];
+        const stage = values.stage ?? 'production';
+        if (!['explore', 'production'].includes(stage)) throw new Error('stage 只能是 explore 或 production。');
+        const format = values.format ?? asset.format ?? 'image';
+        if (!['image', 'svg'].includes(format)) throw new Error('图像类型只能是 image 或 svg。');
+        const references = [];
+        if (values.edit) references.push({ role: 'edit-target' });
+        if (values.styleReference === 'master') {
+            if (!project.masters[profile.style]) throw new Error('此类别尚无已批准的风格参考图。');
+            references.push({ role: 'style-reference' });
+        }
+        console.log(buildAssetPrompt({
+            asset,
+            profile,
+            colors: project.colors,
+            stage,
+            format,
+            references,
+            correction: values.correction ?? '',
+            includeFormatRules: true
+        }));
     } else if (command === 'doctor') {
         const project = await readProject(root, { ...assetOptions, registry });
         console.log(`YAML 与清单通过：${project.assets.length} 项；母版 ${Object.keys(project.masters).length} 组。`);
+        if (!registry.clis.length) {
+            console.log('未在本地检测到可用生图 CLI（默认探测：codex、antigravity、dreamina-canvas）；可通过网页工作台“复制提示词”或 game-asset-tool prompt 导出提示词。');
+        }
         for (const cli of registry.clis) {
             if (!cli.hasStatus) {
                 console.log(`${cli.label}（${cli.id}）：已注册（${cli.formats.join('/')}，无状态检测）`);

@@ -66,6 +66,20 @@ function setInspectorTab(nextTab) {
 const workflow = createWorkflowUI({
     basePath,
     getData: () => data,
+    getAssetDraft: () => {
+        const current = tab === 'assets' && selected !== '__new__' && data?.catalog.assets.find((entry) => entry.id === selected);
+        if (!current) return null;
+        const form = $('#form');
+        if (!form || tab !== 'assets') return current;
+        const values = Object.fromEntries(new FormData(form));
+        return {
+            ...current,
+            profile: values.profile || current.profile,
+            format: values.format || current.format || 'image',
+            brief: (values.brief ?? current.brief).trim(),
+            canvas: values.customCanvas ? [Number(values.canvasWidth), Number(values.canvasHeight)] : undefined
+        };
+    },
     notify: status,
     confirm: confirmDialog,
     onChange: () => { if (data) { renderFilters(); renderList(); renderHeading(); } },

@@ -38,7 +38,7 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
     }
 
     async function snapshot() {
-        const registry = await resolveCliRegistry(root, opts);
+        const registry = await resolveCliRegistry(root, { ...opts, detectLocal: false });
         const project = await readProject(root, { ...opts, registry });
         const manifest = await readJson(localPath(root, `${opts.publicDir}/${opts.releasePrefix}/manifest.json`), null);
         const masterJobs = new Set(Object.values(project.masters ?? {}).map((entry) => entry?.job).filter(Boolean));
