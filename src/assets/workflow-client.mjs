@@ -2,6 +2,9 @@ const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '
 export const stateLabels = { all: '全部', ready: '待生成', running: '生成中', review: '待选择', approved: '已保存', issue: '需处理' };
 const jobLabels = { prepared: '待生成', queued: '排队中', running: '生成中', candidate: '候选', approved: '已保存', rejected: '历史退回', unknown: '结果待核对', failed: '技术失败' };
 const formatLabels = { image: '位图（文生图）', svg: '矢量图（SVG）' };
+const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
+const RASTER_IMPORT_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.tif', '.tiff', '.avif'];
+const RASTER_ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,.tiff,.tif,.avif,image/png,image/jpeg,image/webp,image/gif,image/tiff,image/avif';
 const backdrops = [
     ['checker', '棋盘'],
     ['white', '白底'],
@@ -79,6 +82,167 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
     const jobsFor = (id) => state.jobs.filter((job) => job.spec.assetId === id).reverse();
 
     const cliMeta = (id) => (getData()?.config?.clis ?? []).find((entry) => entry.id === id);
+    const toolLabel = (route) => route === 'external' ? '外部导入' : (cliMeta(route)?.label ?? route);
+
+    function bytesToBase64(buffer) {
+        const bytes = new Uint8Array(buffer);
+        const chunkSize = 0x8000;
+        let binary = '';
+        for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+            binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+        }
+        return btoa(binary);
+    }
+
+    function openImportDialog() {
+        if (busy || !asset) return;
+        const assetId = asset.id;
+        const currentAsset = getAssetDraft?.() ?? asset;
+        const currentDraft = draftFor(assetId);
+        const effectiveFormat = currentAsset?.format ?? formatOverride ?? getData()?.config?.defaultFormat ?? 'image';
+        const isSvg = effectiveFormat === 'svg';
+        const dialog = document.createElement('dialog');
+        dialog.className = 'dev-dialog import-dialog';
+        dialog.setAttribute('aria-label', '导入外部候选');
+        const ruleText = isSvg
+            ? '当前资产图像类型：矢量图（SVG），仅支持导入 .svg 文件。'
+            : '当前资产图像类型：位图（文生图），支持 PNG、JPG/JPEG、WebP、GIF、TIFF、AVIF，确认导入时将全部转换为 PNG。';
+        const accept = isSvg ? '.svg,image/svg+xml' : RASTER_ACCEPT;
+        const fileHint = isSvg ? '仅支持 .svg，最大 25 MB' : '支持 PNG / JPG / WebP / GIF / TIFF / AVIF，最大 25 MB';
+        dialog.innerHTML = `
+            <h2>导入外部候选</h2>
+            <p>${escape(ruleText)}</p>
+            <form method="dialog" id="import-dialog-form">
+                <label class="dev-field">选择候选图片（${escape(fileHint)}）
+                    <input class="setup-field__input" type="file" name="file" accept="${escape(accept)}" required>
+                </label>
+                <div class="import-preview" hidden>
+                    <div class="import-preview__thumb"><img alt="待导入预览"></div>
+                    <div class="import-file-meta"></div>
+                </div>
+                <p class="import-error" hidden></p>
+                <label class="dev-field">用途
+                    <select class="setup-field__input" name="stage">${options([['production', '交付候选'], ['explore', '视觉探索']], currentDraft.stage ?? 'production')}</select>
+                </label>
+                <label class="dev-field">提示词（可选）
+                    <textarea class="setup-field__input" name="prompt" rows="4" placeholder="可选：输入在外部工具使用的提示词；留空则自动复制当前需求"></textarea>
+                </label>
+                <p class="hint">说明：输入提示词为可选项；若未输入，确认导入时将自动复制一份当前资产的完整需求作为本次候选的需求快照。</p>
+                <div class="dialog-actions">
+                    <button type="button" class="button button--secondary" id="import-cancel">取消</button>
+                    <button type="submit" class="button button--primary" id="import-confirm" disabled>确认导入</button>
+                </div>
+            </form>`;
+        document.body.append(dialog);
+        const formEl = dialog.querySelector('#import-dialog-form');
+        const fileInput = formEl.querySelector('[name=file]');
+        const previewBox = formEl.querySelector('.import-preview');
+        const previewImg = previewBox.querySelector('img');
+        const fileMeta = previewBox.querySelector('.import-file-meta');
+        const errorBox = formEl.querySelector('.import-error');
+        const confirmBtn = formEl.querySelector('#import-confirm');
+        let objectUrl = '';
+
+        const clearPreview = () => {
+            if (objectUrl) {
+                URL.revokeObjectURL(objectUrl);
+                objectUrl = '';
+            }
+            previewBox.hidden = true;
+            previewImg.removeAttribute('src');
+            fileMeta.textContent = '';
+        };
+
+        const validatePickedFile = (file) => {
+            if (!file) return '请选择要导入的图片文件。';
+            if (file.size <= 0) return '请选择非空图片文件。';
+            if (file.size > MAX_IMPORT_BYTES) return '导入文件超过 25 MB 限制。';
+            const dot = file.name.lastIndexOf('.');
+            const ext = dot >= 0 ? file.name.slice(dot).toLowerCase() : '';
+            if (isSvg) {
+                if (ext !== '.svg' && file.type !== 'image/svg+xml') {
+                    return '当前资产为矢量图（SVG），仅支持导入 .svg 文件。';
+                }
+                return '';
+            }
+            if (ext === '.svg' || file.type === 'image/svg+xml') {
+                return '当前资产为位图（文生图），不支持导入 SVG，请选择常见位图文件。';
+            }
+            if (ext && !RASTER_IMPORT_EXTENSIONS.includes(ext)) {
+                return '不支持的位图格式，仅支持 PNG、JPG/JPEG、WebP、GIF、TIFF、AVIF。';
+            }
+            return '';
+        };
+
+        fileInput.addEventListener('change', () => {
+            clearPreview();
+            const file = fileInput.files?.[0];
+            const problem = validatePickedFile(file);
+            if (problem) {
+                errorBox.textContent = problem;
+                errorBox.hidden = !file;
+                confirmBtn.disabled = true;
+                return;
+            }
+            errorBox.hidden = true;
+            errorBox.textContent = '';
+            objectUrl = URL.createObjectURL(file);
+            previewImg.src = objectUrl;
+            const sizeKb = file.size >= 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(2)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+            fileMeta.innerHTML = `<strong>${escape(file.name)}</strong><span>大小：${escape(sizeKb)}${!isSvg ? ' · 确认后将自动转换为 PNG' : ''}</span>`;
+            previewBox.hidden = false;
+            confirmBtn.disabled = false;
+        });
+
+        formEl.querySelector('#import-cancel').addEventListener('click', () => dialog.close('cancel'));
+        formEl.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const file = fileInput.files?.[0];
+            const problem = validatePickedFile(file);
+            if (problem) {
+                errorBox.textContent = problem;
+                errorBox.hidden = false;
+                confirmBtn.disabled = true;
+                return;
+            }
+            const stageValue = formEl.querySelector('[name=stage]').value;
+            const promptValue = formEl.querySelector('[name=prompt]').value;
+            confirmBtn.disabled = true;
+            confirmBtn.textContent = '导入中…';
+            try {
+                const contentBase64 = bytesToBase64(await file.arrayBuffer());
+                dialog.close('submit');
+                perform(async () => {
+                    if (!await beforeGenerate()) return null;
+                    const latestAsset = getAssetDraft?.() ?? asset;
+                    const resolvedFormat = latestAsset?.format ?? effectiveFormat;
+                    return {
+                        action: 'import',
+                        assetId,
+                        revision: getData().revision,
+                        format: resolvedFormat,
+                        stage: stageValue,
+                        prompt: promptValue,
+                        filename: file.name,
+                        contentBase64
+                    };
+                }, (result) => {
+                    currentDraft.job = result.job;
+                    notify(result.usedDefaultPrompt ? '已导入外部候选（未输入提示词，已自动复制当前需求）' : '已导入外部候选', 'success');
+                });
+            } catch (error) {
+                errorBox.textContent = error.message || '读取文件失败，请重试。';
+                errorBox.hidden = false;
+                confirmBtn.disabled = false;
+                confirmBtn.textContent = '确认导入';
+            }
+        });
+        dialog.addEventListener('close', () => {
+            clearPreview();
+            dialog.remove();
+        }, { once: true });
+        dialog.showModal();
+    }
 
     function setActiveRoute(route) {
         if (route) activeRoute = route;
@@ -218,7 +382,7 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
                 <div class="candidate-item__meta">
                     <span>时间：${escape(formatTime(job.createdAt))}</span>
                     <span>类型：${escape(formatLabels[job.spec.format ?? 'image'] ?? job.spec.format)}</span>
-                    <span>工具：${escape(cliMeta(job.spec.route)?.label ?? job.spec.route)}</span>
+                    <span>工具：${escape(toolLabel(job.spec.route))}</span>
                     <span>用途：${job.spec.stage === 'production' ? '交付候选' : '视觉探索'}</span>
                     ${hasStyleRef ? '<span>已附风格参考</span>' : ''}
                 </div>
@@ -291,7 +455,7 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
                     <div class="${backdropClass}"${backdropStyle}>
                         ${selected?.preview
                 ? `<img src="${escape(selected.preview)}" alt="候选 ${escape(selected.id)}">`
-                : `<div class="stage-empty">${selected ? (selected.active ? '生成中…' : '无预览图') : '暂无候选'}<br><button type="button" class="button button--primary button--sm" id="stage-go-generate">前往生成候选</button></div>`}
+                : `<div class="stage-empty">${selected ? (selected.active ? '生成中…' : '无预览图') : '暂无候选'}<div class="stage-empty__actions"><button type="button" class="button button--primary button--sm" id="stage-go-generate">前往生成候选</button><button type="button" class="button button--secondary button--sm" id="stage-import-external">导入外部候选</button></div></div>`}
                     </div>
                     ${selected?.preview ? `<div class="stage-toolbar">
                         <div class="backdrop-switcher" role="group" aria-label="检查底色">
@@ -335,6 +499,7 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
             <div class="filmstrip-section">
                 <div class="filmstrip-header">
                     <h3>候选版本（${jobs.length}）</h3>
+                    <button type="button" class="button button--secondary button--sm" id="import-external">导入外部候选</button>
                 </div>
                 ${jobs.length ? `<div class="candidate-list" role="radiogroup" aria-label="选择候选版本">${jobs.map((job) => renderCandidateItem(job, selected, draft)).join('')}</div>` : '<p class="empty">暂无候选</p>'}
             </div>`;
@@ -355,7 +520,7 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
                     ${parent ? `<figure class="reference-preview wide"><div class="preview"><img src="${escape(parent.preview)}" alt="参考原图 ${escape(parent.id)}"></div><figcaption><span>参考原图 · ${escape(parent.id)}</span><button type="button" class="button button--ghost button--sm" id="clear-parent">清除</button></figcaption></figure>` : ''}
                     <label class="dev-field wide">本次修改要求<textarea class="setup-field__input" name="correction" rows="4" placeholder="填写修改要求（需选择参考原图）">${escape(draft.correction)}</textarea></label>
                 </div>
-                ${!matchingClis.length ? `<div class="callout callout--danger">当前未在本地检测到支持“${escape(formatLabels[effectiveFormat] ?? effectiveFormat)}”的 CLI 工具；可点击下方“复制提示词”前往网页端平台（如 Google Flow）生成。</div>` : ''}
+                ${!matchingClis.length ? `<div class="callout callout--danger">当前未在本地检测到支持“${escape(formatLabels[effectiveFormat] ?? effectiveFormat)}”的 CLI 工具；可点击下方“复制提示词”前往网页端平台（如 Google Flow）生成，并通过“导入外部候选”导入结果。</div>` : ''}
                 ${blockingJob ? `<div class="callout callout--danger" id="generation-block">${blockingJob.active ? '当前有任务进行中' : '请先处理左侧未结束任务'}<br><code class="job-id">${escape(blockingJob.id)}</code><br><button class="button button--ghost button--sm" type="button" id="show-blocking-job">${blockingJob.active ? '查看进行中的任务' : '定位未结束任务'}</button></div>` : ''}
             </div>
             <div class="inspector-footer">
@@ -375,6 +540,8 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
         stagePanel.querySelector('#stage-go-generate')?.addEventListener('click', () => {
             onRequestRefine?.();
         });
+        stagePanel.querySelector('#stage-import-external')?.addEventListener('click', openImportDialog);
+        stagePanel.querySelector('#import-external')?.addEventListener('click', openImportDialog);
         stagePanel.querySelector('#refine-selected')?.addEventListener('click', () => {
             draft.parent = selected.id;
             render(asset);

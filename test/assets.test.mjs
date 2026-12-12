@@ -9,6 +9,8 @@ import {
     buildAssetPrompt,
     prepare,
     importCandidate,
+    importExternalCandidate,
+    validateExternalImport,
     decide,
     release,
     activateRelease,
@@ -620,4 +622,70 @@ test('Local CLI detection: default list includes codex/antigravity/dreamina-canv
         ]
     });
     assert.deepEqual(real.clis.map((cli) => cli.id), ['node-tool']);
+});
+
+test('External candidate import: raster formats normalize to PNG, SVG stays strict, optional prompt copies requirements', async (t) => {
+    const root = await fixture(t);
+    const catalog = await readJson(path.join(root, 'art/catalog.json'));
+    catalog.assets.push({ id: 'icon.svg', name: '矢量图标', profile: 'skill', format: 'svg', source: 'moves.md', heading: '拥抱', brief: '纯矢量图标。' });
+    await saveJson(path.join(root, 'art/catalog.json'), catalog);
+
+    const rasterImg = sharp({ create: { width: 128, height: 128, channels: 4, background: { r: 99, g: 189, b: 230, alpha: 1 } } });
+    const samples = {
+        jpeg: await rasterImg.clone().jpeg().toBuffer(),
+        webp: await rasterImg.clone().webp().toBuffer(),
+        gif: await rasterImg.clone().gif().toBuffer(),
+        tiff: await rasterImg.clone().tiff().toBuffer(),
+        avif: await rasterImg.clone().avif().toBuffer()
+    };
+    for (const [ext, buf] of Object.entries(samples)) {
+        const res = await importExternalCandidate(root, 'move.1.art', buf, { detect: () => false, filename: `picked.${ext}` });
+        assert.equal(res.usedDefaultPrompt, true);
+        assert.equal(res.job.spec.route, 'external');
+        assert.equal(res.job.provenance.provider, 'external');
+        assert.equal(res.job.provenance.originalFormat, ext);
+        assert.equal(res.job.provenance.originalFilename, `picked.${ext}`);
+        const outMeta = await sharp(path.join(jobDirectory(root, res.job.id), 'output.png')).metadata();
+        assert.equal(outMeta.format, 'png');
+    }
+
+    const custom = await importExternalCandidate(root, 'move.1.art', samples.webp, {
+        detect: () => false,
+        prompt: 'Custom web prompt used in Google Flow',
+        filename: 'flow.webp'
+    });
+    assert.equal(custom.usedDefaultPrompt, false);
+    assert.equal(custom.job.prompt, 'Custom web prompt used in Google Flow');
+    assert.equal(await readFile(path.join(jobDirectory(root, custom.job.id), 'prompt.txt'), 'utf8'), 'Custom web prompt used in Google Flow');
+
+    const copied = await importExternalCandidate(root, 'move.1.art', samples.webp, { detect: () => false, prompt: '   ' });
+    assert.equal(copied.usedDefaultPrompt, true);
+    const project = await readProject(root, { detect: () => false });
+    const expectedPrompt = buildAssetPrompt({
+        asset: project.assets.find((a) => a.id === 'move.1.art'),
+        profile: project.profiles.skill,
+        colors: project.colors,
+        stage: 'production',
+        format: 'image'
+    });
+    assert.equal(copied.job.prompt, expectedPrompt);
+
+    const svgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" fill="#63BDE6"/></svg>', 'utf8');
+    await assert.rejects(importExternalCandidate(root, 'move.1.art', svgBytes, { detect: () => false }), /不支持导入 SVG/);
+    await assert.rejects(importExternalCandidate(root, 'icon.svg', samples.webp, { detect: () => false }), /仅支持导入 \.svg/);
+    await assert.rejects(validateExternalImport(Buffer.from('<svg width="10" height="10"><script>alert(1)</script></svg>'), 'svg'), /脚本/);
+
+    const jobsBeforeSvg = (await import('../src/assets/index.mjs')).listJobs(root);
+    const beforeCount = (await jobsBeforeSvg).length;
+    await assert.rejects(importExternalCandidate(root, 'move.2.art', Buffer.from('not-an-image'), { detect: () => false }), /无法解析图片/);
+    const jobsAfterBad = await (await import('../src/assets/index.mjs')).listJobs(root);
+    assert.equal(jobsAfterBad.length, beforeCount);
+
+    const svgImported = await importExternalCandidate(root, 'icon.svg', svgBytes, { detect: () => false, filename: 'icon.svg' });
+    assert.equal(svgImported.job.spec.route, 'external');
+    assert.equal(svgImported.job.spec.format, 'svg');
+    assert.equal(await readFile(path.join(jobDirectory(root, svgImported.job.id), 'source.svg'), 'utf8'), svgBytes.toString('utf8'));
+    const approvedSvg = await decide(root, svgImported.job.id, { detectLocal: false });
+    assert.equal(await readFile(path.join(root, 'art/approved/icon.svg', svgImported.job.id, 'source.svg'), 'utf8'), svgBytes.toString('utf8'));
+    assert.equal(approvedSvg.status, 'approved');
 });

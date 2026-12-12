@@ -542,3 +542,97 @@ test('workbench: deleting past candidates enforces confirmation, protects active
     const after = await workflow.snapshot();
     assert.deepEqual(after.jobs.map((entry) => entry.id), [cand3.job, cand4.job]);
 });
+
+test('workbench HTTP: external candidate import converts raster to PNG, accepts SVG on svg assets, works with zero CLIs, and exposes UI cues', async (t) => {
+    const rasterRoot = await fixture(t, 'image');
+    const workflow = createAssetWorkflow(rasterRoot, { detect: () => false });
+    const middleware = createEditorMiddleware({ root: rasterRoot, detect: () => false }, workflow);
+    const server = createServer((request, response) => middleware(request, response, () => { response.statusCode = 404; response.end(); }));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+
+    const clientJs = await (await fetch(origin + '/dev/assets/workflow.js')).text();
+    assert.ok(clientJs.includes('导入外部候选'));
+    assert.ok(clientJs.includes('外部导入'));
+    assert.ok(clientJs.includes('自动复制一份当前资产的完整需求'));
+
+    const editorData = await (await fetch(origin + '/dev/assets/api/editor')).json();
+    assert.deepEqual(editorData.config.clis, []);
+
+    const webpBytes = await sharp({ create: { width: 128, height: 128, channels: 4, background: '#63BDE6' } }).webp().toBuffer();
+    const importRes = await fetch(origin + '/dev/assets/api/workflow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            action: 'import',
+            assetId: 'ui.first',
+            revision: editorData.revision,
+            stage: 'production',
+            filename: 'external-panel.webp',
+            contentBase64: webpBytes.toString('base64')
+        })
+    });
+    const imported = await importRes.json();
+    assert.equal(importRes.status, 200, JSON.stringify(imported));
+    assert.equal(imported.usedDefaultPrompt, true);
+    const job = await readJob(rasterRoot, imported.job);
+    assert.equal(job.status, 'candidate');
+    assert.equal(job.spec.route, 'external');
+    assert.equal(job.provenance.provider, 'external');
+    assert.equal((await sharp(path.join(jobDirectory(rasterRoot, imported.job), 'output.png')).metadata()).format, 'png');
+
+    const badSvgRes = await fetch(origin + '/dev/assets/api/workflow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            action: 'import',
+            assetId: 'ui.first',
+            revision: editorData.revision,
+            filename: 'bad.svg',
+            contentBase64: Buffer.from(svg, 'utf8').toString('base64')
+        })
+    });
+    assert.equal(badSvgRes.status, 422);
+
+    const svgRoot = await fixture(t, 'svg');
+    const svgWorkflow = createAssetWorkflow(svgRoot, { detect: () => false });
+    const svgMiddleware = createEditorMiddleware({ root: svgRoot, detect: () => false }, svgWorkflow);
+    const svgServer = createServer((request, response) => svgMiddleware(request, response, () => { response.statusCode = 404; response.end(); }));
+    await new Promise((resolve) => svgServer.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => { svgServer.close(resolve); svgServer.closeAllConnections(); }));
+    const svgOrigin = `http://127.0.0.1:${svgServer.address().port}`;
+    const svgEditor = await (await fetch(svgOrigin + '/dev/assets/api/editor')).json();
+
+    const badPngRes = await fetch(svgOrigin + '/dev/assets/api/workflow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            action: 'import',
+            assetId: 'ui.first',
+            revision: svgEditor.revision,
+            filename: 'wrong.webp',
+            contentBase64: webpBytes.toString('base64')
+        })
+    });
+    assert.equal(badPngRes.status, 422);
+
+    const okSvgRes = await fetch(svgOrigin + '/dev/assets/api/workflow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            action: 'import',
+            assetId: 'ui.first',
+            revision: svgEditor.revision,
+            prompt: '  Custom Flow SVG prompt  ',
+            filename: 'vector.svg',
+            contentBase64: Buffer.from(svg, 'utf8').toString('base64')
+        })
+    });
+    const okSvg = await okSvgRes.json();
+    assert.equal(okSvgRes.status, 200, JSON.stringify(okSvg));
+    assert.equal(okSvg.usedDefaultPrompt, false);
+    const svgSourceRes = await fetch(svgOrigin + `/dev/assets/source?job=${okSvg.job}`);
+    assert.equal(svgSourceRes.status, 200);
+    assert.match(await svgSourceRes.text(), /<svg/);
+});

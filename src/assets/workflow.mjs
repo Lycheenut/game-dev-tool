@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { readProject, listJobs, readJob, saveJob, prepare, decide, checkCurrent, withLock, digest, readJson, jobDirectory, localPath } from './pipeline.mjs';
+import { readProject, listJobs, readJob, saveJob, prepare, importExternalCandidate, decide, checkCurrent, withLock, digest, readJson, jobDirectory, localPath } from './pipeline.mjs';
 import { resolveCliRegistry, runCli, collectCli, allCliStatus } from './generators.mjs';
 import { exportImage } from './images.mjs';
 import { normalizeAssetOptions } from './options.mjs';
@@ -132,6 +132,38 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
                 return prepared;
             });
             return { job: job.id };
+        }
+        if (body.action === 'import') {
+            if (typeof body.contentBase64 !== 'string' || !body.contentBase64.trim()) {
+                throw fail('请选择要导入的图片文件。', 400);
+            }
+            const bytes = Buffer.from(body.contentBase64, 'base64');
+            if (!bytes.length) throw fail('请选择非空图片文件。', 400);
+            return transaction(async () => {
+                const [catalog, design] = await Promise.all([opts.catalogPath, opts.designPath].map((file) => readFile(localPath(root, file), 'utf8')));
+                if (body.revision !== digest(catalog + '\0' + design)) throw fail('需求已变化，请重新加载后导入。');
+                const asset = JSON.parse(catalog).assets.find((entry) => entry.id === body.assetId);
+                if (!asset) throw fail(`未知资产：${body.assetId}`, 404);
+                const format = body.format ?? asset.format ?? 'image';
+                if (!['image', 'svg'].includes(format)) throw fail('图像类型只能是 image 或 svg。', 422);
+                try {
+                    const imported = await importExternalCandidate(root, body.assetId, bytes, {
+                        ...opts,
+                        format,
+                        stage: body.stage ?? 'production',
+                        styleReference: body.styleReference ?? 'none',
+                        variant: randomUUID(),
+                        edit: body.parent || undefined,
+                        correction: body.correction || '',
+                        prompt: typeof body.prompt === 'string' ? body.prompt : '',
+                        filename: typeof body.filename === 'string' ? body.filename : ''
+                    });
+                    return { job: imported.job.id, usedDefaultPrompt: imported.usedDefaultPrompt };
+                } catch (error) {
+                    if (error.status) throw error;
+                    throw fail(error.message, 422);
+                }
+            });
         }
         return transaction(async () => {
             const job = await readJob(root, body.job, opts);

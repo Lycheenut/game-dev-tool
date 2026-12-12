@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, readdir, rename, open, unlink, access } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, readdir, rename, open, unlink, access, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { inspectImage, normalizeImage, exportImage, compositeEdit } from './images.mjs';
+import { inspectImage, normalizeImage, exportImage, compositeEdit, validateExternalImport } from './images.mjs';
 import { normalizeAssetOptions } from './options.mjs';
 
 export const workspace = '.asset-work';
@@ -178,7 +178,8 @@ export async function prepare(root, assetId, options = {}) {
     if (!['image', 'svg'].includes(format)) throw new Error('图像类型只能是 image 或 svg。');
     const defaultRoute = registry.supports(registry.defaultRoute, format) ? registry.defaultRoute : registry.forFormat(format)[0]?.id;
     const route = options.route ?? defaultRoute;
-    if (!route || !registry.supports(route, format)) throw new Error('所选工具不支持当前图像类型。');
+    const isExternal = route === 'external';
+    if (!route || (!isExternal && !registry.supports(route, format))) throw new Error('所选工具不支持当前图像类型。');
     const parent = options.edit ? await readJob(root, options.edit, opts) : null;
     if (parent && (parent.spec.assetId !== assetId || !['candidate', 'approved', 'rejected'].includes(parent.status))) throw new Error('返修原图必须是同一资产的有效候选。');
     if ((options.mask || options.correction) && !parent) throw new Error('使用蒙版与修改要求时，需要选择参考原图。');
@@ -209,7 +210,8 @@ export async function prepare(root, assetId, options = {}) {
     const id = `${assetId}-${fingerprint.slice(0, 10)}-${randomUUID().slice(0, 8)}`;
     const directory = jobDirectory(root, id, opts);
     await mkdir(directory, { recursive: true });
-    const prompt = buildAssetPrompt({
+    const customPrompt = typeof options.prompt === 'string' ? options.prompt.trim() : '';
+    const prompt = customPrompt || buildAssetPrompt({
         asset,
         profile,
         colors: project.colors,
@@ -245,6 +247,49 @@ export async function importCandidate(root, id, bytes, provenance = { provider: 
     Object.assign(job, { status: 'candidate', provenance, sha256: digest(output), report });
     await saveJob(root, job, opts);
     return job;
+}
+
+export async function importExternalCandidate(root, assetId, bytes, options = {}) {
+    const opts = normalizeAssetOptions(options);
+    const registry = await getRegistry(root, { ...opts, detectLocal: false });
+    const project = await readProject(root, { ...opts, registry });
+    const asset = project.assets.find((entry) => entry.id === assetId);
+    if (!asset) throw new Error(`未知资产：${assetId}`);
+    const format = options.format ?? asset.format ?? 'image';
+    const validated = await validateExternalImport(bytes, format);
+    const customPrompt = typeof options.prompt === 'string' ? options.prompt.trim() : '';
+    const prepared = await prepare(root, assetId, {
+        ...opts,
+        registry,
+        format,
+        route: 'external',
+        stage: options.stage ?? 'production',
+        styleReference: options.styleReference ?? 'none',
+        variant: options.variant ?? randomUUID(),
+        edit: options.edit || undefined,
+        correction: options.correction || '',
+        prompt: customPrompt
+    });
+    const isNewPrepared = prepared.status === 'prepared';
+    try {
+        if (format === 'svg') {
+            await writeFile(path.join(jobDirectory(root, prepared.id, opts), 'source.svg'), validated.bytes);
+        }
+        const provenance = {
+            provider: 'external',
+            model: null,
+            originalFormat: validated.sourceFormat,
+            ...(options.filename ? { originalFilename: path.basename(String(options.filename)) } : {}),
+            promptSource: customPrompt ? 'custom' : 'requirement'
+        };
+        const candidate = await importCandidate(root, prepared.id, validated.bytes, provenance, opts);
+        return { job: candidate, usedDefaultPrompt: !customPrompt };
+    } catch (error) {
+        if (isNewPrepared) {
+            await rm(jobDirectory(root, prepared.id, opts), { recursive: true, force: true }).catch(() => {});
+        }
+        throw error;
+    }
 }
 
 export async function decide(root, id, { reviewer, reject = false, note = '', master = false, ...rest } = {}) {

@@ -8,6 +8,7 @@ import { resolveCliRegistry } from './generators.mjs';
 
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const statusLabels = { prepared: '待生产', running: '运行中', unknown: '结果待核对', failed: '技术失败', candidate: '待评审', approved: '已批准', rejected: '已退回' };
+const providerLabel = (provider) => provider === 'external' ? '外部导入' : provider;
 
 async function dataImage(root, job, edge, opts) {
     const directory = jobDirectory(root, job.id, opts);
@@ -72,7 +73,7 @@ export async function renderReview(root, options = {}) {
                     ${editable ? `<a class="button button--ghost button--sm" href="${escape(opts.basePath)}/edit?asset=${encodeURIComponent(asset.id)}">编辑 →</a>` : ''}
                 </div>
                 ${selected && selected.id !== job?.id ? `<p class="meta">展示：${escape(selected.id)} · 最新：${escape(job.id)}（${escape(statusLabels[job.status] ?? job.status)}）</p>` : ''}
-                <p class="meta">${escape(selected?.provenance?.provider ?? (asset.format === 'svg' ? '矢量图（SVG）' : '位图（文生图）'))}${selected?.provenance?.model ? ' / ' + escape(selected.provenance.model) : ''}</p>
+                <p class="meta">${escape(selected?.provenance?.provider ? providerLabel(selected.provenance.provider) : (asset.format === 'svg' ? '矢量图（SVG）' : '位图（文生图）'))}${selected?.provenance?.model ? ' / ' + escape(selected.provenance.model) : ''}</p>
                 <p class="brief">${escape(asset.brief)}</p>
                 ${stale ? `<p class="issue">${escape(stale)}</p>` : ''}
                 ${job?.status === 'unknown' ? `<p class="issue">${escape(job.attempts.at(-1)?.error ?? '结果需要核对，请检查任务日志。')}</p>` : ''}
@@ -81,7 +82,7 @@ export async function renderReview(root, options = {}) {
                 ${selected ? `<details><summary>实际尺寸检查（1:1）</summary><div class="sizes">${small}</div></details>` : ''}
                 <details><summary>任务与评审记录 · ${history.length}</summary><p>来源：${escape(asset.source)}${asset.heading ? ' / ' + escape(asset.heading) : ''}</p><p>母版：${escape(project.masters[profile.style]?.job ?? '尚未批准')}</p>
                 <pre>${escape(next)}</pre>
-                ${history.map((entry) => `<details><summary>${escape(statusLabels[entry.status])} · ${escape(entry.id)}</summary><p>${escape(entry.spec.stage)} / ${escape(entry.provenance?.provider ?? '尚未产出')} · ${escape(entry.approval?.reviewer ?? '待审核')}</p>${entry.approval?.note ? `<p>${escape(entry.approval.note)}</p>` : ''}${thumbnails.has(entry.id) ? `<img class="history" src="${thumbnails.get(entry.id)}" alt="历史候选">` : ''}<pre>${escape(entry.prompt)}</pre></details>`).join('')}</details>
+                ${history.map((entry) => `<details><summary>${escape(statusLabels[entry.status])} · ${escape(entry.id)}</summary><p>${escape(entry.spec.stage)} / ${escape(entry.provenance?.provider ? providerLabel(entry.provenance.provider) : '尚未产出')} · ${escape(entry.approval?.reviewer ?? '待审核')}</p>${entry.approval?.note ? `<p>${escape(entry.approval.note)}</p>` : ''}${thumbnails.has(entry.id) ? `<img class="history" src="${thumbnails.get(entry.id)}" alt="历史候选">` : ''}<pre>${escape(entry.prompt)}</pre></details>`).join('')}</details>
             </div>
         </article>`);
     }

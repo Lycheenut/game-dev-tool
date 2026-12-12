@@ -231,8 +231,14 @@ export function createEditorMiddleware(rootOrOptions = {}, workflowArg) {
                 return;
             }
             if (!api || request.method !== 'POST') return json(405, { error: '不支持的请求方法。' });
+            const MAX_BODY_BYTES = 40 * 1024 * 1024;
             const chunks = [];
-            for await (const chunk of request) chunks.push(chunk);
+            let totalBytes = 0;
+            for await (const chunk of request) {
+                totalBytes += chunk.length;
+                if (totalBytes > MAX_BODY_BYTES) throw fail('上传内容超过大小限制（最大 25 MB）。', 413);
+                chunks.push(chunk);
+            }
             let body;
             try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw fail('请求不是有效 JSON。', 400); }
             json(200, editorApi ? await saveEditor(root, body, opts) : await workflow.action(body));

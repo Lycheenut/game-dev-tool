@@ -1,5 +1,5 @@
 export { normalizeAssetOptions } from './options.mjs';
-export { inspectImage, normalizeImage, exportImage, compositeEdit } from './images.mjs';
+export { MAX_IMPORT_BYTES, EXTERNAL_RASTER_FORMATS, validateExternalImport, inspectImage, normalizeImage, exportImage, compositeEdit } from './images.mjs';
 export { validateSvg } from './svg.mjs';
 export {
     workspace,
@@ -20,6 +20,7 @@ export {
     buildAssetPrompt,
     prepare,
     importCandidate,
+    importExternalCandidate,
     decide,
     release,
     activateRelease

@@ -1,4 +1,41 @@
 import sharp from 'sharp';
+import { validateSvg } from './svg.mjs';
+
+export const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
+export const EXTERNAL_RASTER_FORMATS = ['png', 'jpeg', 'webp', 'gif', 'tiff', 'avif'];
+
+export async function validateExternalImport(bytes, format) {
+    if (!(bytes instanceof Uint8Array)) throw new Error('请选择有效的图片文件。');
+    const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+    if (!buffer.length) throw new Error('请选择非空图片文件。');
+    if (buffer.length > MAX_IMPORT_BYTES) throw new Error('导入文件超过 25 MB 限制。');
+    if (!['image', 'svg'].includes(format)) throw new Error('图像类型只能是 image 或 svg。');
+    if (format === 'svg') {
+        if (!/<svg[\s>]/i.test(buffer.toString('utf8'))) {
+            throw new Error('当前资产为矢量图（SVG），仅支持导入 .svg 文件。');
+        }
+        validateSvg(buffer);
+        let metadata;
+        try { metadata = await sharp(buffer, { limitInputPixels: 32_000_000 }).metadata(); }
+        catch { throw new Error('当前资产为矢量图（SVG），仅支持导入有效的 .svg 文件。'); }
+        if (metadata.format !== 'svg') {
+            throw new Error('当前资产为矢量图（SVG），仅支持导入有效的 .svg 文件。');
+        }
+        return { sourceFormat: 'svg', bytes: buffer };
+    }
+    let metadata;
+    try { metadata = await sharp(buffer, { limitInputPixels: 32_000_000 }).metadata(); }
+    catch { throw new Error('无法解析图片文件，请选择有效的 PNG、JPG/JPEG、WebP、GIF、TIFF 或 AVIF 图片。'); }
+    if (metadata.format === 'svg') {
+        throw new Error('当前资产为位图（文生图），不支持导入 SVG，请选择 PNG、JPG/JPEG、WebP、GIF、TIFF 或 AVIF 图片。');
+    }
+    const isAvif = metadata.format === 'heif' && metadata.compression === 'av1';
+    if (!['png', 'jpeg', 'webp', 'gif', 'tiff'].includes(metadata.format) && !isAvif) {
+        throw new Error('不支持的位图格式，仅支持 PNG、JPG/JPEG、WebP、GIF、TIFF、AVIF。');
+    }
+    const pngBytes = await normalizeImage(buffer);
+    return { sourceFormat: isAvif ? 'avif' : metadata.format, bytes: pngBytes };
+}
 
 export async function inspectImage(bytes, spec) {
     const metadata = await sharp(bytes, { limitInputPixels: 32_000_000 }).metadata();
