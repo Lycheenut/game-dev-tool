@@ -2136,19 +2136,22 @@ textarea:focus-visible {
 .inspector-scroll {
     min-width: 0;
     min-height: 0;
-    display: grid;
+    display: flex;
+    flex-direction: column;
     overflow: auto;
     padding: 14px 16px 0;
 }
 
 .inspector-form {
-    min-height: 100%;
-    display: grid;
-    grid-template-rows: minmax(0, 1fr) auto;
+    flex: 1 0 auto;
+    display: flex;
+    flex-direction: column;
     gap: 14px;
+    min-width: 0;
 }
 
 .inspector-form__body {
+    flex: 1 0 auto;
     border: 0;
     margin: 0;
     padding: 0;
@@ -2273,6 +2276,8 @@ textarea:focus-visible {
 .inspector-footer {
     position: sticky;
     bottom: 0;
+    z-index: 2;
+    flex: 0 0 auto;
     padding: 10px 0 14px;
     display: flex;
     align-items: center;
@@ -2321,13 +2326,15 @@ textarea:focus-visible {
 }
 
 .step1-layout {
-    min-height: 100%;
-    display: grid;
-    grid-template-rows: minmax(0, 1fr) auto;
+    flex: 1 0 auto;
+    display: flex;
+    flex-direction: column;
     gap: 14px;
+    min-width: 0;
 }
 
 .step1-body {
+    flex: 1 0 auto;
     display: grid;
     gap: 14px;
     align-content: start;
