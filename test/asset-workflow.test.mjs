@@ -30,6 +30,7 @@ import {
     renderBriefDocx,
     renderBriefPdf
 } from '../src/assets/index.mjs';
+import { computeDefaultZoomScale } from '../src/assets/workflow-client.mjs';
 
 async function fixture(t, format = 'svg') {
     const root = await mkdtemp(path.join(os.tmpdir(), 'game-dev-tool-workflow-'));
@@ -1136,4 +1137,79 @@ test('external candidate crop & zoom: handles transparent pad/crop, opaque full-
     assert.ok(workflowJs.includes('id="crop-zoom-slider"'));
     assert.ok(workflowJs.includes('data-edit-crop'));
     assert.ok(workflowJs.includes('分辨率不足'));
+});
+
+test('workbench preview split, zoom modal, candidate row radio placement, and original image route', async (t) => {
+    // 1. Default zoom scale formula: min(image 100%, container 100%)
+    assert.ok(Math.abs(computeDefaultZoomScale(1024, 1024, 800, 600) - 600 / 1024) < 1e-6);
+    assert.ok(Math.abs(computeDefaultZoomScale(2000, 500, 800, 600) - 0.4) < 1e-6);
+    assert.equal(computeDefaultZoomScale(128, 128, 800, 600), 1);
+    assert.equal(computeDefaultZoomScale(0, 128, 800, 600), 1);
+    assert.equal(computeDefaultZoomScale(128, 128, 0, 600), 1);
+
+    // 2. Full-resolution original image route vs 256px preview route
+    const root = await fixture(t, 'image');
+    const catalogPath = path.join(root, 'art/catalog.json');
+    const catalog = JSON.parse(await readFile(catalogPath, 'utf8'));
+    catalog.profiles.ui.canvas = [512, 512];
+    await saveJson(catalogPath, catalog);
+
+    const png512 = await sharp({ create: { width: 512, height: 512, channels: 4, background: '#63BDE6' } }).png().toBuffer();
+    const workflow = createAssetWorkflow(root, {
+        detectLocal: false,
+        run: (project, id, options) => runCodex(project, id, {
+            ...options,
+            status: cliStatus,
+            execute: async ({ directory }) => {
+                const file = path.join(directory, 'cli-output.png');
+                await writeFile(file, png512);
+                await saveJson(path.join(directory, 'cli-result.json'), { output_path: file, source_path: null, error: null });
+                await writeFile(path.join(directory, 'cli-events.jsonl'), '{"type":"turn.completed"}\n', 'utf8');
+                return { code: 0 };
+            }
+        })
+    });
+    const created = await workflow.action(await generation(root, workflow));
+    await workflow.idle();
+
+    const snap = await workflow.snapshot();
+    assert.equal(snap.jobs[0].original, `/dev/assets/image?job=${encodeURIComponent(created.job)}&edge=original`);
+
+    const middleware = createEditorMiddleware({ root, detectLocal: false }, workflow);
+    const server = createServer((request, response) => middleware(request, response, () => { response.statusCode = 404; response.end(); }));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+
+    const previewRes = await fetch(origin + `/dev/assets/image?job=${encodeURIComponent(created.job)}&edge=preview`);
+    assert.equal(previewRes.status, 200);
+    const previewMeta = await sharp(Buffer.from(await previewRes.arrayBuffer())).metadata();
+    assert.equal(previewMeta.width, 256);
+    assert.equal(previewMeta.height, 256);
+
+    const originalRes = await fetch(origin + `/dev/assets/image?job=${encodeURIComponent(created.job)}&edge=original`);
+    assert.equal(originalRes.status, 200);
+    const originalMeta = await sharp(Buffer.from(await originalRes.arrayBuffer())).metadata();
+    assert.equal(originalMeta.width, 512);
+    assert.equal(originalMeta.height, 512);
+
+    // 3. Served workflow.js and style.css structure checks
+    const workflowJs = await (await fetch(origin + '/dev/assets/workflow.js')).text();
+    assert.ok(workflowJs.includes('stage-preview-split'));
+    assert.ok(workflowJs.includes('compareBackdrops'));
+    assert.ok(workflowJs.includes("backdrop: 'game'"));
+    assert.ok(workflowJs.includes('openImageZoomDialog'));
+    assert.ok(workflowJs.includes('image-zoom-dialog'));
+    assert.ok(workflowJs.includes('data-zoom-job'));
+    assert.ok(workflowJs.includes('candidate-item__selector'));
+    assert.ok(workflowJs.includes('candidate-item__thumb--zoomable'));
+    assert.equal(workflowJs.includes('toggle-sizes'), false);
+    assert.equal(workflowJs.includes('sizes-strip'), false);
+    assert.equal(workflowJs.includes('1:1 尺寸'), false);
+
+    const styleCss = await (await fetch(origin + '/__game-dev-tool/style.css')).text();
+    const radioBlockMatch = styleCss.match(/\.candidate-item__radio\s*\{[^}]*\}/);
+    assert.ok(radioBlockMatch, '.candidate-item__radio rule should exist');
+    assert.equal(radioBlockMatch[0].includes('position: absolute'), false);
+    assert.ok(styleCss.includes('.image-zoom-dialog[open]'));
 });

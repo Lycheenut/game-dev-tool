@@ -68,7 +68,8 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
                 isPublished,
                 deletable: !running && !isMaster && !isPublished,
                 displayStatus: ['queued', 'running'].includes(job.status) && !running ? 'unknown' : job.status,
-                preview: job.sha256 ? imageUrl(job.id, 'preview', opts.basePath) : null
+                preview: job.sha256 ? imageUrl(job.id, 'preview', opts.basePath) : null,
+                original: job.sha256 ? imageUrl(job.id, 'original', opts.basePath) : null
             };
         }));
         const jobs = allJobs.filter((job) => !job.staged);
@@ -315,6 +316,7 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
     async function image(id, edge) {
         const job = await readJob(root, id, opts);
         if (!job.sha256) throw fail('此任务尚无候选图片。', 404);
+        if (edge === 'original') return readFile(path.join(jobDirectory(root, id, opts), 'output.png'));
         if (edge === 'preview') return exportImage(await readFile(path.join(jobDirectory(root, id, opts), 'output.png')), job.spec, 256);
         if (!job.spec.exports.includes(Number(edge)) || !/^\d+$/.test(edge)) throw fail('无效预览尺寸。', 400);
         return readFile(path.join(jobDirectory(root, id, opts), `${edge}.png`));

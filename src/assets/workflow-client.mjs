@@ -8,15 +8,19 @@ const RASTER_IMPORT_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.ti
 const REFERENCE_EXTENSIONS = [...RASTER_IMPORT_EXTENSIONS, '.svg'];
 const RASTER_ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,.tiff,.tif,.avif,image/png,image/jpeg,image/webp,image/gif,image/tiff,image/avif';
 const REFERENCE_ACCEPT = '.png,.jpg,.jpeg,.webp,.gif,.tiff,.tif,.avif,.svg,image/png,image/jpeg,image/webp,image/gif,image/tiff,image/avif,image/svg+xml';
-const backdrops = [
-    ['checker', '棋盘'],
+const compareBackdrops = [
+    ['game', '游戏底'],
     ['white', '白底'],
     ['black', '黑底'],
-    ['game', '游戏底'],
     ['gray', '灰度'],
     ['silhouette', '剪影']
 ];
 const options = (items, value) => items.map(([id, name]) => `<option value="${escape(id)}" ${id === value ? 'selected' : ''}>${escape(name)}</option>`).join('');
+
+export function computeDefaultZoomScale(imgWidth, imgHeight, containerWidth, containerHeight) {
+    if (!(imgWidth > 0 && imgHeight > 0 && containerWidth > 0 && containerHeight > 0)) return 1;
+    return Math.min(1, containerWidth / imgWidth, containerHeight / imgHeight);
+}
 
 export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDraft, onChange, onRequestStep, onRequestRefine, validateSpec, beforeGenerate, canSaveVersion, notify, confirm: confirmFn }) {
     const normalizedBase = basePath.replace(/\/$/, '');
@@ -37,8 +41,7 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
                 referenceImages: [],
                 stagedExternal: [],
                 correction: '',
-                backdrop: 'checker',
-                sizesOpen: false,
+                backdrop: 'game',
                 openPrompts: new Set()
             });
         }
@@ -347,6 +350,206 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
         dialog.showModal();
     }
 
+    function openImageZoomDialog({ src, title, alt }) {
+        if (!src) return;
+        const dialog = document.createElement('dialog');
+        dialog.className = 'dev-dialog image-zoom-dialog';
+        dialog.setAttribute('aria-label', '放大查看图片');
+        dialog.innerHTML = `
+            <div class="image-zoom-dialog__head">
+                <div class="image-zoom-dialog__title-group">
+                    <h2>放大查看</h2>
+                    ${title ? `<code class="job-id">${escape(title)}</code>` : ''}
+                    <span class="image-zoom-dialog__dims" id="zoom-dims">加载中…</span>
+                </div>
+                <button type="button" class="button button--ghost button--sm" id="zoom-close">关闭</button>
+            </div>
+            <div class="image-zoom-viewport" id="zoom-viewport">
+                <div class="image-zoom-inner" id="zoom-inner">
+                    <img class="image-zoom-img" id="zoom-img" src="${escape(src)}" alt="${escape(alt || title || '放大查看')}" draggable="false" hidden>
+                </div>
+                <p class="image-zoom-status" id="zoom-status">正在加载原图…</p>
+            </div>
+            <div class="image-zoom-toolbar">
+                <div class="image-zoom-controls">
+                    <button type="button" class="button button--ghost button--sm" id="zoom-out" aria-label="缩小" disabled>−</button>
+                    <input type="range" id="zoom-slider" min="0.1" max="8" step="0.01" value="1" aria-label="缩放比例" disabled>
+                    <button type="button" class="button button--ghost button--sm" id="zoom-in" aria-label="放大" disabled>＋</button>
+                    <span class="image-zoom-percent" id="zoom-percent">—</span>
+                </div>
+                <div class="image-zoom-presets">
+                    <button type="button" class="filter-chip" id="zoom-default" disabled>默认</button>
+                    <button type="button" class="filter-chip" id="zoom-100" disabled>100%</button>
+                    <button type="button" class="filter-chip" id="zoom-fit" disabled>适应窗口</button>
+                </div>
+            </div>`;
+        document.body.append(dialog);
+
+        const VIEWPORT_PADDING = 48;
+        const viewport = dialog.querySelector('#zoom-viewport');
+        const imgEl = dialog.querySelector('#zoom-img');
+        const statusEl = dialog.querySelector('#zoom-status');
+        const dimsEl = dialog.querySelector('#zoom-dims');
+        const sliderEl = dialog.querySelector('#zoom-slider');
+        const percentEl = dialog.querySelector('#zoom-percent');
+        const zoomOutBtn = dialog.querySelector('#zoom-out');
+        const zoomInBtn = dialog.querySelector('#zoom-in');
+        const defaultBtn = dialog.querySelector('#zoom-default');
+        const fullBtn = dialog.querySelector('#zoom-100');
+        const fitBtn = dialog.querySelector('#zoom-fit');
+        const closeBtn = dialog.querySelector('#zoom-close');
+
+        let naturalW = 0;
+        let naturalH = 0;
+        let minScale = 0.1;
+        let maxScale = 8;
+        let currentScale = 1;
+        let loaded = false;
+        let initialized = false;
+
+        const getAvailSize = () => ({
+            availW: Math.max(1, viewport.clientWidth - VIEWPORT_PADDING),
+            availH: Math.max(1, viewport.clientHeight - VIEWPORT_PADDING)
+        });
+        const getFitScale = () => {
+            if (!naturalW || !naturalH) return 1;
+            const { availW, availH } = getAvailSize();
+            return Math.min(availW / naturalW, availH / naturalH);
+        };
+        const getDefaultScale = () => {
+            const { availW, availH } = getAvailSize();
+            return computeDefaultZoomScale(naturalW, naturalH, availW, availH);
+        };
+
+        const setScale = (nextScale, anchor) => {
+            if (!naturalW || !naturalH) return;
+            const clamped = Math.min(maxScale, Math.max(minScale, nextScale));
+            let anchorClientX = 0;
+            let anchorClientY = 0;
+            let relX = 0.5;
+            let relY = 0.5;
+            if (initialized) {
+                const vpRect = viewport.getBoundingClientRect();
+                const imgRect = imgEl.getBoundingClientRect();
+                anchorClientX = anchor?.clientX ?? (vpRect.left + viewport.clientWidth / 2);
+                anchorClientY = anchor?.clientY ?? (vpRect.top + viewport.clientHeight / 2);
+                relX = imgRect.width > 0 ? (anchorClientX - imgRect.left) / imgRect.width : 0.5;
+                relY = imgRect.height > 0 ? (anchorClientY - imgRect.top) / imgRect.height : 0.5;
+            }
+            currentScale = clamped;
+            imgEl.style.width = `${Math.max(1, Math.round(naturalW * currentScale))}px`;
+            imgEl.style.height = `${Math.max(1, Math.round(naturalH * currentScale))}px`;
+            if (initialized) {
+                const nextImgRect = imgEl.getBoundingClientRect();
+                const desiredLeft = anchorClientX - relX * nextImgRect.width;
+                const desiredTop = anchorClientY - relY * nextImgRect.height;
+                viewport.scrollLeft += nextImgRect.left - desiredLeft;
+                viewport.scrollTop += nextImgRect.top - desiredTop;
+            }
+            initialized = true;
+            sliderEl.value = String(currentScale);
+            percentEl.textContent = `${Math.round(currentScale * 100)}%`;
+            defaultBtn.setAttribute('aria-pressed', String(Math.abs(currentScale - getDefaultScale()) < 0.005));
+            fullBtn.setAttribute('aria-pressed', String(Math.abs(currentScale - 1) < 0.005));
+            fitBtn.setAttribute('aria-pressed', String(Math.abs(currentScale - getFitScale()) < 0.005));
+            const pannable = viewport.scrollWidth > viewport.clientWidth + 1 || viewport.scrollHeight > viewport.clientHeight + 1;
+            viewport.classList.toggle('image-zoom-viewport--pannable', pannable);
+        };
+
+        const handleLoad = () => {
+            if (loaded) return;
+            naturalW = imgEl.naturalWidth;
+            naturalH = imgEl.naturalHeight;
+            if (!(naturalW > 0 && naturalH > 0)) return;
+            loaded = true;
+            const defaultScale = getDefaultScale();
+            minScale = Math.max(0.01, Math.min(0.1, defaultScale));
+            maxScale = Math.max(8, defaultScale * 8);
+            sliderEl.min = String(minScale);
+            sliderEl.max = String(maxScale);
+            sliderEl.step = '0.01';
+            [zoomOutBtn, sliderEl, zoomInBtn, defaultBtn, fullBtn, fitBtn].forEach((el) => { el.disabled = false; });
+            statusEl.hidden = true;
+            imgEl.hidden = false;
+            dimsEl.textContent = `${naturalW} × ${naturalH} px`;
+            setScale(defaultScale);
+        };
+
+        imgEl.addEventListener('load', handleLoad);
+        imgEl.addEventListener('error', () => {
+            statusEl.hidden = false;
+            statusEl.textContent = '图片加载失败';
+            dimsEl.textContent = '加载失败';
+        });
+
+        let panning = null;
+        viewport.addEventListener('pointerdown', (event) => {
+            if (!loaded || event.button !== 0) return;
+            const pannable = viewport.scrollWidth > viewport.clientWidth + 1 || viewport.scrollHeight > viewport.clientHeight + 1;
+            if (!pannable) return;
+            event.preventDefault();
+            viewport.setPointerCapture(event.pointerId);
+            viewport.classList.add('image-zoom-viewport--dragging');
+            panning = {
+                pointerId: event.pointerId,
+                startX: event.clientX,
+                startY: event.clientY,
+                startScrollLeft: viewport.scrollLeft,
+                startScrollTop: viewport.scrollTop
+            };
+        });
+        viewport.addEventListener('pointermove', (event) => {
+            if (!panning || event.pointerId !== panning.pointerId) return;
+            viewport.scrollLeft = panning.startScrollLeft - (event.clientX - panning.startX);
+            viewport.scrollTop = panning.startScrollTop - (event.clientY - panning.startY);
+        });
+        const stopPan = (event) => {
+            if (!panning || event.pointerId !== panning.pointerId) return;
+            panning = null;
+            viewport.classList.remove('image-zoom-viewport--dragging');
+        };
+        viewport.addEventListener('pointerup', stopPan);
+        viewport.addEventListener('pointercancel', stopPan);
+        viewport.addEventListener('wheel', (event) => {
+            if (!loaded) return;
+            event.preventDefault();
+            const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
+            setScale(currentScale * factor, { clientX: event.clientX, clientY: event.clientY });
+        }, { passive: false });
+
+        sliderEl.addEventListener('input', () => setScale(Number(sliderEl.value)));
+        zoomOutBtn.addEventListener('click', () => setScale(currentScale / 1.2));
+        zoomInBtn.addEventListener('click', () => setScale(currentScale * 1.2));
+        defaultBtn.addEventListener('click', () => setScale(getDefaultScale()));
+        fullBtn.addEventListener('click', () => setScale(1));
+        fitBtn.addEventListener('click', () => setScale(getFitScale()));
+        closeBtn.addEventListener('click', () => dialog.close());
+
+        dialog.addEventListener('keydown', (event) => {
+            if (!loaded) return;
+            if (event.key === '+' || event.key === '=') {
+                event.preventDefault();
+                setScale(currentScale * 1.2);
+            } else if (event.key === '-' || event.key === '_') {
+                event.preventDefault();
+                setScale(currentScale / 1.2);
+            } else if (event.key === '0') {
+                event.preventDefault();
+                setScale(getDefaultScale());
+            } else if (event.key === '1') {
+                event.preventDefault();
+                setScale(1);
+            }
+        });
+        dialog.addEventListener('click', (event) => {
+            if (event.target === dialog) dialog.close();
+        });
+        dialog.addEventListener('close', () => dialog.remove(), { once: true });
+
+        dialog.showModal();
+        if (imgEl.complete && imgEl.naturalWidth > 0) handleLoad();
+    }
+
     function serializeReferenceImages(draft) {
         return (draft.referenceImages ?? []).map((ref) => {
             if (ref.kind === 'candidate') return { kind: 'candidate', jobId: ref.jobId };
@@ -648,10 +851,12 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
             .map((attempt) => attempt.error)
             .filter((message, index, list) => message && message !== job.error && list.indexOf(message) === index);
         return `<article class="candidate-item${job.id === selected?.id ? ' candidate-item--selected' : ''}" data-select-job="${escape(job.id)}">
-            <div class="candidate-item__thumb">
+            <div class="candidate-item__selector">
                 <input class="candidate-item__radio" type="radio" name="candidate" value="${escape(job.id)}" ${job.id === selected?.id ? 'checked' : ''} aria-label="选择版本 ${escape(job.id)}">
-                ${job.preview ? `<img src="${escape(job.preview)}" alt="候选 ${escape(job.id)}">` : `<span class="candidate-item__empty">${job.active ? '生成中…' : '无图'}</span>`}
             </div>
+            ${job.preview
+                ? `<button type="button" class="candidate-item__thumb candidate-item__thumb--zoomable" data-zoom-job="${escape(job.id)}" aria-label="放大查看 ${escape(job.id)}" title="点击放大查看"><img src="${escape(job.preview)}" alt="候选 ${escape(job.id)}"></button>`
+                : `<div class="candidate-item__thumb"><span class="candidate-item__empty">${job.active ? '生成中…' : '无图'}</span></div>`}
             <div class="candidate-item__body">
                 <div class="candidate-item__head">
                     <div class="candidate-item__title">
@@ -1348,33 +1553,40 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
         if (genDot) genDot.hidden = !(blockingJob || stagedJobs.some((job) => job.active));
 
         const gameBg = state.colors['surface-glass'] ?? state.colors.surface ?? Object.values(state.colors)[0] ?? '#ffffff';
-        const backdropClass = `stage-canvas stage-canvas--${escape(draft.backdrop || 'checker')}`;
-        const backdropStyle = draft.backdrop === 'game' ? ` style="background:${escape(gameBg)}"` : '';
+        const compareBackdrop = compareBackdrops.some(([key]) => key === draft.backdrop) ? draft.backdrop : 'game';
+        const compareBackdropLabel = compareBackdrops.find(([key]) => key === compareBackdrop)?.[1] ?? '游戏底';
+        const compareBackdropStyle = compareBackdrop === 'game' ? ` style="background:${escape(gameBg)}"` : '';
 
         stagePanel.innerHTML = `
             <div class="stage-card">
-                <div class="stage-canvas-wrap">
-                    <div class="${backdropClass}"${backdropStyle}>
-                        ${selected?.preview
-                ? `<img src="${escape(selected.preview)}" alt="候选 ${escape(selected.id)}">`
-                : `<div class="stage-empty">${selected ? (selected.active ? '生成中…' : '无预览图') : '暂无候选'}<div class="stage-empty__actions"><button type="button" class="button button--primary button--sm" id="stage-go-generate">前往添加候选</button></div></div>`}
+                ${selected?.preview ? `<div class="stage-preview-split">
+                    <div class="stage-preview-pane">
+                        <button type="button" class="stage-canvas stage-canvas--checker stage-canvas--zoomable" data-zoom-job="${escape(selected.id)}" aria-label="放大查看 ${escape(selected.id)}" title="点击放大查看">
+                            <img src="${escape(selected.preview)}" alt="候选 ${escape(selected.id)}（棋盘格透明底）">
+                        </button>
+                        <div class="stage-preview-pane__bar">
+                            <span class="stage-preview-pane__label">棋盘格透明底</span>
+                            <div class="stage-preview-pane__actions">
+                                <button type="button" class="button button--ghost button--sm" data-zoom-job="${escape(selected.id)}">放大查看</button>
+                                ${selected.spec.format === 'svg' ? `<a class="button button--ghost button--sm" href="${normalizedBase}/source?job=${encodeURIComponent(selected.id)}">下载 SVG</a>` : ''}
+                            </div>
+                        </div>
                     </div>
-                    ${selected?.preview ? `<div class="stage-toolbar">
-                        <div class="backdrop-switcher" role="group" aria-label="检查底色">
-                            ${backdrops.map(([key, label]) => `<button type="button" class="filter-chip" data-backdrop="${key}" aria-pressed="${(draft.backdrop || 'checker') === key}">${label}</button>`).join('')}
+                    <div class="stage-preview-pane">
+                        <div class="stage-canvas stage-canvas--${escape(compareBackdrop)}"${compareBackdropStyle}>
+                            <img src="${escape(selected.preview)}" alt="候选 ${escape(selected.id)}（${escape(compareBackdropLabel)}）">
                         </div>
-                        <div class="stage-toolbar__right">
-                            <button type="button" class="button button--ghost button--sm" id="toggle-sizes" aria-pressed="${Boolean(draft.sizesOpen)}">1:1 尺寸</button>
-                            ${selected.spec.format === 'svg' ? `<a class="button button--ghost button--sm" href="${normalizedBase}/source?job=${encodeURIComponent(selected.id)}">下载 SVG</a>` : ''}
+                        <div class="stage-preview-pane__bar">
+                            <div class="backdrop-switcher" role="group" aria-label="对比底色">
+                                ${compareBackdrops.map(([key, label]) => `<button type="button" class="filter-chip" data-backdrop="${key}" aria-pressed="${compareBackdrop === key}">${label}</button>`).join('')}
+                            </div>
                         </div>
-                    </div>` : ''}
-                </div>
-                ${selected?.preview && draft.sizesOpen ? `<div class="sizes-strip">
-                    <div class="sizes">${selected.spec.exports.map((edge) => {
-                    const ratio = edge / Math.max(...selected.spec.canvas);
-                    return `<figure><img src="${imageUrl(selected, edge)}" width="${Math.round(selected.spec.canvas[0] * ratio)}" height="${Math.round(selected.spec.canvas[1] * ratio)}" alt="${edge}px 预览"><figcaption>${edge}px</figcaption></figure>`;
-                }).join('')}</div>
-                </div>` : ''}
+                    </div>
+                </div>` : `<div class="stage-canvas-wrap">
+                    <div class="stage-canvas stage-canvas--checker">
+                        <div class="stage-empty">${selected ? (selected.active ? '生成中…' : '无预览图') : '暂无候选'}<div class="stage-empty__actions"><button type="button" class="button button--primary button--sm" id="stage-go-generate">前往添加候选</button></div></div>
+                    </div>
+                </div>`}
                 ${selected ? `<div class="stage-decision">
                     <div class="stage-decision__meta">
                         <span class="badge">${escape(selected.report?.errors.length ? '技术检查未通过' : jobLabels[selected.displayStatus])}</span>
@@ -1409,9 +1621,17 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
         stagePanel.querySelectorAll('[data-backdrop]').forEach((btn) => {
             btn.onclick = () => { draft.backdrop = btn.dataset.backdrop; render(asset); };
         });
-        stagePanel.querySelector('#toggle-sizes')?.addEventListener('click', () => {
-            draft.sizesOpen = !draft.sizesOpen;
-            render(asset);
+        stagePanel.querySelectorAll('[data-zoom-job]').forEach((el) => {
+            el.addEventListener('click', (event) => {
+                event.stopPropagation();
+                const target = jobs.find((entry) => entry.id === el.dataset.zoomJob);
+                if (!target?.preview) return;
+                openImageZoomDialog({
+                    src: target.original ?? imageUrl(target, 'original'),
+                    title: target.id,
+                    alt: `候选 ${target.id}`
+                });
+            });
         });
         const goToStaging = () => {
             onRequestStep?.('step2');
