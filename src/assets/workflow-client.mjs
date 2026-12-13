@@ -350,8 +350,12 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
         dialog.showModal();
     }
 
-    function openImageZoomDialog({ src, title, alt }) {
-        if (!src) return;
+    function openImageZoomDialog({ items, initialIndex = 0 }) {
+        const list = (items ?? []).filter((item) => item?.src);
+        if (!list.length) return;
+        let currentIndex = Math.min(list.length - 1, Math.max(0, initialIndex));
+        const hasMultiple = list.length > 1;
+
         const dialog = document.createElement('dialog');
         dialog.className = 'dev-dialog image-zoom-dialog';
         dialog.setAttribute('aria-label', '放大查看图片');
@@ -359,16 +363,21 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
             <div class="image-zoom-dialog__head">
                 <div class="image-zoom-dialog__title-group">
                     <h2>放大查看</h2>
-                    ${title ? `<code class="job-id">${escape(title)}</code>` : ''}
+                    <span class="badge" id="zoom-index"${hasMultiple ? '' : ' hidden'}></span>
+                    <code class="job-id" id="zoom-title"></code>
                     <span class="image-zoom-dialog__dims" id="zoom-dims">加载中…</span>
                 </div>
                 <button type="button" class="button button--ghost button--sm" id="zoom-close">关闭</button>
             </div>
-            <div class="image-zoom-viewport" id="zoom-viewport">
-                <div class="image-zoom-inner" id="zoom-inner">
-                    <img class="image-zoom-img" id="zoom-img" src="${escape(src)}" alt="${escape(alt || title || '放大查看')}" draggable="false" hidden>
+            <div class="image-zoom-stage">
+                <div class="image-zoom-viewport" id="zoom-viewport">
+                    <div class="image-zoom-inner" id="zoom-inner">
+                        <img class="image-zoom-img" id="zoom-img" alt="" draggable="false" hidden>
+                    </div>
+                    <p class="image-zoom-status" id="zoom-status">正在加载原图…</p>
                 </div>
-                <p class="image-zoom-status" id="zoom-status">正在加载原图…</p>
+                <button type="button" class="image-zoom-nav image-zoom-nav--prev" id="zoom-prev" aria-label="上一张" title="上一张 (←)"${hasMultiple ? '' : ' hidden'}>‹</button>
+                <button type="button" class="image-zoom-nav image-zoom-nav--next" id="zoom-next" aria-label="下一张" title="下一张 (→)"${hasMultiple ? '' : ' hidden'}>›</button>
             </div>
             <div class="image-zoom-toolbar">
                 <div class="image-zoom-controls">
@@ -389,7 +398,11 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
         const viewport = dialog.querySelector('#zoom-viewport');
         const imgEl = dialog.querySelector('#zoom-img');
         const statusEl = dialog.querySelector('#zoom-status');
+        const titleEl = dialog.querySelector('#zoom-title');
+        const indexEl = dialog.querySelector('#zoom-index');
         const dimsEl = dialog.querySelector('#zoom-dims');
+        const prevBtn = dialog.querySelector('#zoom-prev');
+        const nextBtn = dialog.querySelector('#zoom-next');
         const sliderEl = dialog.querySelector('#zoom-slider');
         const percentEl = dialog.querySelector('#zoom-percent');
         const zoomOutBtn = dialog.querySelector('#zoom-out');
@@ -406,6 +419,8 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
         let currentScale = 1;
         let loaded = false;
         let initialized = false;
+        let loadToken = 0;
+        let panning = null;
 
         const getAvailSize = () => ({
             availW: Math.max(1, viewport.clientWidth - VIEWPORT_PADDING),
@@ -456,8 +471,8 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
             viewport.classList.toggle('image-zoom-viewport--pannable', pannable);
         };
 
-        const handleLoad = () => {
-            if (loaded) return;
+        const handleLoad = (token = loadToken) => {
+            if (loaded || token !== loadToken) return;
             naturalW = imgEl.naturalWidth;
             naturalH = imgEl.naturalHeight;
             if (!(naturalW > 0 && naturalH > 0)) return;
@@ -475,14 +490,48 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
             setScale(defaultScale);
         };
 
-        imgEl.addEventListener('load', handleLoad);
+        const showItem = (nextIndex) => {
+            if (nextIndex < 0 || nextIndex >= list.length) return;
+            currentIndex = nextIndex;
+            const item = list[currentIndex];
+            loadToken += 1;
+            const activeToken = loadToken;
+            loaded = false;
+            initialized = false;
+            naturalW = 0;
+            naturalH = 0;
+            panning = null;
+            viewport.scrollLeft = 0;
+            viewport.scrollTop = 0;
+            viewport.classList.remove('image-zoom-viewport--pannable', 'image-zoom-viewport--dragging');
+
+            if (hasMultiple) {
+                indexEl.textContent = `${currentIndex + 1} / ${list.length}`;
+                prevBtn.disabled = currentIndex <= 0;
+                nextBtn.disabled = currentIndex >= list.length - 1;
+            }
+            titleEl.textContent = item.title || '';
+            titleEl.hidden = !item.title;
+            dimsEl.textContent = '加载中…';
+            percentEl.textContent = '—';
+            [zoomOutBtn, sliderEl, zoomInBtn, defaultBtn, fullBtn, fitBtn].forEach((el) => { el.disabled = true; });
+            statusEl.hidden = false;
+            statusEl.textContent = '正在加载原图…';
+            imgEl.hidden = true;
+            imgEl.style.width = '';
+            imgEl.style.height = '';
+            imgEl.alt = item.alt || item.title || '放大查看';
+            imgEl.src = item.src;
+            if (imgEl.complete && imgEl.naturalWidth > 0) handleLoad(activeToken);
+        };
+
+        imgEl.addEventListener('load', () => handleLoad(loadToken));
         imgEl.addEventListener('error', () => {
             statusEl.hidden = false;
             statusEl.textContent = '图片加载失败';
             dimsEl.textContent = '加载失败';
         });
 
-        let panning = null;
         viewport.addEventListener('pointerdown', (event) => {
             if (!loaded || event.button !== 0) return;
             const pannable = viewport.scrollWidth > viewport.clientWidth + 1 || viewport.scrollHeight > viewport.clientHeight + 1;
@@ -517,6 +566,8 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
             setScale(currentScale * factor, { clientX: event.clientX, clientY: event.clientY });
         }, { passive: false });
 
+        prevBtn.addEventListener('click', () => showItem(currentIndex - 1));
+        nextBtn.addEventListener('click', () => showItem(currentIndex + 1));
         sliderEl.addEventListener('input', () => setScale(Number(sliderEl.value)));
         zoomOutBtn.addEventListener('click', () => setScale(currentScale / 1.2));
         zoomInBtn.addEventListener('click', () => setScale(currentScale * 1.2));
@@ -526,6 +577,18 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
         closeBtn.addEventListener('click', () => dialog.close());
 
         dialog.addEventListener('keydown', (event) => {
+            if (hasMultiple && event.target !== sliderEl) {
+                if (event.key === 'ArrowLeft') {
+                    event.preventDefault();
+                    showItem(currentIndex - 1);
+                    return;
+                }
+                if (event.key === 'ArrowRight') {
+                    event.preventDefault();
+                    showItem(currentIndex + 1);
+                    return;
+                }
+            }
             if (!loaded) return;
             if (event.key === '+' || event.key === '=') {
                 event.preventDefault();
@@ -547,7 +610,7 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
         dialog.addEventListener('close', () => dialog.remove(), { once: true });
 
         dialog.showModal();
-        if (imgEl.complete && imgEl.naturalWidth > 0) handleLoad();
+        showItem(currentIndex);
     }
 
     function serializeReferenceImages(draft) {
@@ -1556,6 +1619,8 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
         const compareBackdrop = compareBackdrops.some(([key]) => key === draft.backdrop) ? draft.backdrop : 'game';
         const compareBackdropLabel = compareBackdrops.find(([key]) => key === compareBackdrop)?.[1] ?? '游戏底';
         const compareBackdropStyle = compareBackdrop === 'game' ? ` style="background:${escape(gameBg)}"` : '';
+        const previewJobs = jobs.filter((entry) => entry.preview);
+        const previewIndex = selected?.preview ? previewJobs.findIndex((entry) => entry.id === selected.id) : -1;
 
         stagePanel.innerHTML = `
             <div class="stage-card">
@@ -1589,6 +1654,11 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
                 </div>`}
                 ${selected ? `<div class="stage-decision">
                     <div class="stage-decision__meta">
+                        ${previewJobs.length > 1 && previewIndex >= 0 ? `<div class="stage-nav" role="group" aria-label="切换候选预览">
+                            <button type="button" class="button button--ghost button--sm" id="stage-prev" ${previewIndex <= 0 ? 'disabled' : ''} title="上一张">← 上一张</button>
+                            <span class="stage-nav__count">${previewIndex + 1} / ${previewJobs.length}</span>
+                            <button type="button" class="button button--ghost button--sm" id="stage-next" ${previewIndex >= previewJobs.length - 1 ? 'disabled' : ''} title="下一张">下一张 →</button>
+                        </div>` : ''}
                         <span class="badge">${escape(selected.report?.errors.length ? '技术检查未通过' : jobLabels[selected.displayStatus])}</span>
                         <code class="job-id">${escape(selected.id)}</code>
                     </div>
@@ -1621,16 +1691,30 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
         stagePanel.querySelectorAll('[data-backdrop]').forEach((btn) => {
             btn.onclick = () => { draft.backdrop = btn.dataset.backdrop; render(asset); };
         });
+        stagePanel.querySelector('#stage-prev')?.addEventListener('click', () => {
+            if (previewIndex > 0) {
+                draft.job = previewJobs[previewIndex - 1].id;
+                render(asset);
+            }
+        });
+        stagePanel.querySelector('#stage-next')?.addEventListener('click', () => {
+            if (previewIndex >= 0 && previewIndex < previewJobs.length - 1) {
+                draft.job = previewJobs[previewIndex + 1].id;
+                render(asset);
+            }
+        });
         stagePanel.querySelectorAll('[data-zoom-job]').forEach((el) => {
             el.addEventListener('click', (event) => {
                 event.stopPropagation();
-                const target = jobs.find((entry) => entry.id === el.dataset.zoomJob);
-                if (!target?.preview) return;
-                openImageZoomDialog({
-                    src: target.original ?? imageUrl(target, 'original'),
-                    title: target.id,
-                    alt: `候选 ${target.id}`
-                });
+                const zoomItems = previewJobs.map((entry) => ({
+                    id: entry.id,
+                    src: entry.original ?? imageUrl(entry, 'original'),
+                    title: entry.id,
+                    alt: `候选 ${entry.id}`
+                }));
+                const initialIndex = zoomItems.findIndex((entry) => entry.id === el.dataset.zoomJob);
+                if (initialIndex < 0) return;
+                openImageZoomDialog({ items: zoomItems, initialIndex });
             });
         });
         const goToStaging = () => {

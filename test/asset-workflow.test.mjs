@@ -1203,6 +1203,13 @@ test('workbench preview split, zoom modal, candidate row radio placement, and or
     assert.ok(workflowJs.includes('data-zoom-job'));
     assert.ok(workflowJs.includes('candidate-item__selector'));
     assert.ok(workflowJs.includes('candidate-item__thumb--zoomable'));
+    assert.ok(workflowJs.includes('id="stage-prev"'));
+    assert.ok(workflowJs.includes('id="stage-next"'));
+    assert.ok(workflowJs.includes('id="zoom-prev"'));
+    assert.ok(workflowJs.includes('id="zoom-next"'));
+    assert.ok(workflowJs.includes('id="zoom-index"'));
+    assert.ok(workflowJs.includes('ArrowLeft'));
+    assert.ok(workflowJs.includes('ArrowRight'));
     assert.equal(workflowJs.includes('toggle-sizes'), false);
     assert.equal(workflowJs.includes('sizes-strip'), false);
     assert.equal(workflowJs.includes('1:1 尺寸'), false);
@@ -1212,4 +1219,7 @@ test('workbench preview split, zoom modal, candidate row radio placement, and or
     assert.ok(radioBlockMatch, '.candidate-item__radio rule should exist');
     assert.equal(radioBlockMatch[0].includes('position: absolute'), false);
     assert.ok(styleCss.includes('.image-zoom-dialog[open]'));
+    assert.ok(styleCss.includes('.image-zoom-stage'));
+    assert.ok(styleCss.includes('.image-zoom-nav'));
+    assert.ok(styleCss.includes('.stage-nav'));
 });

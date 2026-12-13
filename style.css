@@ -1890,6 +1890,31 @@ textarea:focus-visible {
     gap: 8px;
 }
 
+.stage-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 4px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface-inset);
+}
+
+.stage-nav .button--sm {
+    min-height: 26px;
+    padding: 0 8px;
+    font-size: 13px;
+}
+
+.stage-nav__count {
+    min-width: 38px;
+    text-align: center;
+    font-size: 13px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+}
+
 .job-id {
     font-family: ui-monospace, Consolas, monospace;
     font-size: 14px;
@@ -2948,8 +2973,17 @@ textarea:focus-visible {
     font-variant-numeric: tabular-nums;
 }
 
+.image-zoom-stage {
+    position: relative;
+    min-width: 0;
+    min-height: 0;
+    display: grid;
+}
+
 .image-zoom-viewport {
     position: relative;
+    width: 100%;
+    height: 100%;
     min-width: 0;
     min-height: 0;
     display: flex;
@@ -2957,6 +2991,47 @@ textarea:focus-visible {
     border-radius: var(--radius-md);
     border: 1px solid var(--border);
     background: repeating-conic-gradient(var(--border-soft) 0% 25%, var(--surface-inset) 0% 50%) 50% / 20px 20px;
+}
+
+.image-zoom-nav {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 2;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+    color: var(--text-bright);
+    font-size: 24px;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+    backdrop-filter: blur(4px);
+    transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+
+.image-zoom-nav--prev {
+    left: 12px;
+}
+
+.image-zoom-nav--next {
+    right: 12px;
+}
+
+.image-zoom-nav:hover:not(:disabled) {
+    border-color: var(--primary);
+    background: var(--surface);
+}
+
+.image-zoom-nav:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
 }
 
 .image-zoom-viewport--pannable {
