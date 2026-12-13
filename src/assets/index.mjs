@@ -1,5 +1,6 @@
 export { normalizeAssetOptions } from './options.mjs';
-export { MAX_IMPORT_BYTES, EXTERNAL_RASTER_FORMATS, validateExternalImport, inspectImage, normalizeImage, exportImage, compositeEdit } from './images.mjs';
+export { MAX_IMPORT_BYTES, EXTERNAL_RASTER_FORMATS, validateExternalImport, inspectImage, normalizeImage, exportImage, compositeEdit, normalizeReferenceImageBytes, computeCropLayout, applyCropTransform } from './images.mjs';
+export { buildBriefDocument, renderBriefDocx, renderBriefPdf } from './brief-export.mjs';
 export { validateSvg } from './svg.mjs';
 export {
     workspace,
@@ -18,6 +19,7 @@ export {
     saveJob,
     checkCurrent,
     buildAssetPrompt,
+    resolveEditReferences,
     prepare,
     importCandidate,
     importExternalCandidate,

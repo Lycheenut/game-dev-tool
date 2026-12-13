@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, access } from 'node:fs/promise
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import sharp from 'sharp';
 import {
     createAssetWorkflow,
@@ -20,7 +21,14 @@ import {
     runCodex,
     runAntigravity,
     createCliGenerator,
-    validateSvg
+    validateSvg,
+    renderReview,
+    inspectImage,
+    computeCropLayout,
+    applyCropTransform,
+    buildBriefDocument,
+    renderBriefDocx,
+    renderBriefPdf
 } from '../src/assets/index.mjs';
 
 async function fixture(t, format = 'svg') {
@@ -635,4 +643,497 @@ test('workbench HTTP: external candidate import converts raster to PNG, accepts 
     const svgSourceRes = await fetch(svgOrigin + `/dev/assets/source?job=${okSvg.job}`);
     assert.equal(svgSourceRes.status, 200);
     assert.match(await svgSourceRes.text(), /<svg/);
+});
+
+function parseZipEntries(zipBuffer) {
+    assert.equal(zipBuffer.subarray(0, 4).toString('binary'), 'PK\x03\x04');
+    let eocdOffset = -1;
+    for (let i = zipBuffer.length - 22; i >= 0; i--) {
+        if (zipBuffer.readUInt32LE(i) === 0x06054B50) {
+            eocdOffset = i;
+            break;
+        }
+    }
+    assert.ok(eocdOffset >= 0, 'EOCD record missing');
+    const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10);
+    const cdOffset = zipBuffer.readUInt32LE(eocdOffset + 16);
+    const files = new Map();
+    let cursor = cdOffset;
+    for (let i = 0; i < totalEntries; i++) {
+        assert.equal(zipBuffer.readUInt32LE(cursor), 0x02014B50);
+        const compressedSize = zipBuffer.readUInt32LE(cursor + 20);
+        const nameLen = zipBuffer.readUInt16LE(cursor + 28);
+        const extraLen = zipBuffer.readUInt16LE(cursor + 30);
+        const commentLen = zipBuffer.readUInt16LE(cursor + 32);
+        const localOffset = zipBuffer.readUInt32LE(cursor + 42);
+        const name = zipBuffer.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+        assert.equal(zipBuffer.readUInt32LE(localOffset), 0x04034B50);
+        const localNameLen = zipBuffer.readUInt16LE(localOffset + 26);
+        const localExtraLen = zipBuffer.readUInt16LE(localOffset + 28);
+        const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+        const compressedData = zipBuffer.subarray(dataStart, dataStart + compressedSize);
+        files.set(name, zlib.inflateRawSync(compressedData));
+        cursor += 46 + nameLen + extraLen + commentLen;
+    }
+    return files;
+}
+
+test('multi-reference generation: mixes current candidate, other-asset candidate, local upload, and master style reference, and enforces >=1 edit target for correction', async (t) => {
+    const root = await fixture(t, 'image');
+    const pngC = await sharp({ create: { width: 64, height: 64, channels: 4, background: '#F8FDFF' } }).png().toBuffer();
+
+    const workflow = createAssetWorkflow(root, {
+        detectLocal: false,
+        run: (project, id, options) => runCodex(project, id, {
+            ...options,
+            status: cliStatus,
+            execute: async ({ directory }) => { await output(directory, false); return { code: 0 }; }
+        })
+    });
+
+    const first = await workflow.action(await generation(root, workflow, { assetId: 'ui.first' }));
+    await workflow.idle();
+    await decision(workflow, first.job, 'master');
+
+    const other = await workflow.action(await generation(root, workflow, { assetId: 'ui.second' }));
+    await workflow.idle();
+
+    await assert.rejects(
+        workflow.action(await generation(root, workflow, {
+            referenceImages: [],
+            correction: '没有参考图不应允许提交修改要求'
+        })),
+        /需要选择参考原图/
+    );
+
+    await assert.rejects(
+        workflow.action(await generation(root, workflow, {
+            referenceImages: [{ kind: 'project', path: 'refs/board.png' }]
+        })),
+        /不支持的参考原图来源/
+    );
+
+    const multi = await workflow.action(await generation(root, workflow, {
+        assetId: 'ui.first',
+        stage: 'production',
+        styleReference: 'master',
+        correction: '合并构图并提亮高光',
+        referenceImages: [
+            { kind: 'candidate', jobId: first.job },
+            { kind: 'candidate', jobId: other.job },
+            { kind: 'upload', filename: 'local-sketch.png', contentBase64: pngC.toString('base64') }
+        ]
+    }));
+    await workflow.idle();
+
+    const job = await readJob(root, multi.job);
+    assert.equal(job.status, 'candidate');
+    assert.equal(job.spec.parent, first.job);
+    assert.equal(job.spec.references.length, 4);
+    assert.deepEqual(job.spec.references.map((r) => r.role), ['edit-target', 'edit-target', 'edit-target', 'style-reference']);
+    assert.equal(job.spec.references[1].source.assetId, 'ui.second');
+    assert.match(job.prompt, /参考图 1：要修改的原图/);
+    assert.match(job.prompt, /参考图 2：要修改的原图/);
+    assert.match(job.prompt, /参考图 3：要修改的原图/);
+    assert.match(job.prompt, /参考图 4：仅作为风格与材质参考/);
+    assert.match(job.prompt, /本次只修改：合并构图并提亮高光/);
+    for (let i = 0; i < 4; i++) {
+        await access(path.join(jobDirectory(root, multi.job), `reference-${i}.png`));
+    }
+});
+
+test('brief export: renders valid DOCX and multi-page PDF with embedded other-asset candidate & upload references via API', async (t) => {
+    const root = await fixture(t, 'image');
+    const refPng1 = await sharp({ create: { width: 400, height: 320, channels: 4, background: '#63BDE6' } }).png().toBuffer();
+    const refPng2 = await sharp({ create: { width: 420, height: 360, channels: 4, background: '#72D6B7' } }).png().toBuffer();
+
+    const workflow = createAssetWorkflow(root, {
+        detectLocal: false,
+        run: (project, id, options) => runCodex(project, id, {
+            ...options,
+            status: cliStatus,
+            execute: async ({ directory }) => { await output(directory, false); return { code: 0 }; }
+        })
+    });
+    const firstCand = await workflow.action(await generation(root, workflow, { assetId: 'ui.first' }));
+    await workflow.idle();
+    const otherCand = await workflow.action(await generation(root, workflow, { assetId: 'ui.second' }));
+    await workflow.idle();
+
+    const docNoRefs = await buildBriefDocument(root, {
+        asset: { id: 'ui.first', name: '测试 <面板> & "引号"', brief: '主面板描述\n第二行要求', format: 'svg' },
+        stage: 'explore',
+        referenceImages: [],
+        correction: '不应出现在无参考图的导出中'
+    });
+    assert.equal(docNoRefs.correction, '');
+    assert.equal(docNoRefs.references.length, 0);
+
+    const docxNoRefs = await renderBriefDocx(docNoRefs);
+    const noRefZip = parseZipEntries(docxNoRefs);
+    const noRefXml = noRefZip.get('word/document.xml').toString('utf8');
+    assert.ok(noRefXml.includes('测试 &lt;面板&gt; &amp; &quot;引号&quot;'));
+    assert.equal(noRefXml.includes('本次修改要求'), false);
+    assert.equal(noRefXml.includes('不应出现在无参考图的导出中'), false);
+
+    const docWithRefs = await buildBriefDocument(root, {
+        assetId: 'ui.first',
+        stage: 'production',
+        referenceImages: [
+            { kind: 'candidate', jobId: firstCand.job },
+            { kind: 'candidate', jobId: otherCand.job },
+            { kind: 'upload', filename: 'hand-drawn.png', contentBase64: refPng1.toString('base64') },
+            { kind: 'upload', filename: 'detail.png', contentBase64: refPng2.toString('base64') }
+        ],
+        correction: '将高光改成柔和青色'
+    });
+    assert.equal(docWithRefs.references.length, 4);
+    assert.equal(docWithRefs.correction, '将高光改成柔和青色');
+    assert.match(docWithRefs.references[1].label, /其他资产候选/);
+
+    const docxBytes = await renderBriefDocx(docWithRefs);
+    const zipFiles = parseZipEntries(docxBytes);
+    assert.ok(zipFiles.has('[Content_Types].xml'));
+    assert.ok(zipFiles.has('_rels/.rels'));
+    assert.ok(zipFiles.has('word/styles.xml'));
+    assert.ok(zipFiles.has('word/_rels/document.xml.rels'));
+    assert.ok(zipFiles.has('word/document.xml'));
+    assert.ok(zipFiles.has('word/media/image1.png'));
+    assert.ok(zipFiles.has('word/media/image2.png'));
+    assert.ok(zipFiles.has('word/media/image3.png'));
+    assert.ok(zipFiles.has('word/media/image4.png'));
+    const docXml = zipFiles.get('word/document.xml').toString('utf8');
+    assert.match(docXml, /ui\.first/);
+    assert.match(docXml, /63BDE6/);
+    assert.match(docXml, /其他资产候选/);
+    assert.match(docXml, /本次修改要求/);
+    assert.match(docXml, /将高光改成柔和青色/);
+
+    const pdfBytes = await renderBriefPdf(docWithRefs);
+    const pdfText = pdfBytes.toString('latin1');
+    assert.ok(pdfText.startsWith('%PDF-1.4'));
+    assert.ok(pdfText.includes('/Type /Pages'));
+    assert.ok(pdfText.includes('xref'));
+    assert.ok(pdfText.includes('trailer'));
+    assert.ok(pdfText.trimEnd().endsWith('%%EOF'));
+
+    const middleware = createEditorMiddleware({ root, detectLocal: false }, workflow);
+    const server = createServer((request, response) => middleware(request, response, () => { response.statusCode = 404; response.end(); }));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+
+    assert.equal((await fetch(origin + '/dev/assets/api/project-images')).status, 404);
+
+    const exportDocxRes = await fetch(origin + '/dev/assets/api/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            format: 'docx',
+            assetId: 'ui.first',
+            referenceImages: [{ kind: 'candidate', jobId: otherCand.job }],
+            correction: '测试导出接口'
+        })
+    });
+    assert.equal(exportDocxRes.status, 200);
+    assert.match(exportDocxRes.headers.get('content-type'), /wordprocessingml\.document/);
+    assert.match(exportDocxRes.headers.get('content-disposition'), /ui\.first-brief\.docx/);
+    parseZipEntries(Buffer.from(await exportDocxRes.arrayBuffer()));
+
+    const exportPdfRes = await fetch(origin + '/dev/assets/api/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            format: 'pdf',
+            assetId: 'ui.first',
+            referenceImages: [{ kind: 'candidate', jobId: otherCand.job }]
+        })
+    });
+    assert.equal(exportPdfRes.status, 200);
+    assert.equal(exportPdfRes.headers.get('content-type'), 'application/pdf');
+    assert.match(exportPdfRes.headers.get('content-disposition'), /ui\.first-brief\.pdf/);
+    assert.ok((await exportPdfRes.text()).startsWith('%PDF-1.4'));
+
+    const badExportRes = await fetch(origin + '/dev/assets/api/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format: 'txt', assetId: 'ui.first' })
+    });
+    assert.equal(badExportRes.status, 400);
+});
+
+test('two-step UI: exposes step tabs, multi-ref controls with other-asset candidates, conditional correction, adjacent tool button, export actions, and text-only copy', async (t) => {
+    const root = await fixture(t, 'image');
+    const workflow = createAssetWorkflow(root, { detectLocal: false });
+    const middleware = createEditorMiddleware({ root, detectLocal: false }, workflow);
+    const server = createServer((request, response) => middleware(request, response, () => { response.statusCode = 404; response.end(); }));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+
+    const html = await (await fetch(origin + '/dev/assets')).text();
+    const editorJs = await (await fetch(origin + '/dev/assets/editor.js')).text();
+    const workflowJs = await (await fetch(origin + '/dev/assets/workflow.js')).text();
+
+    assert.ok(html.includes('1. 需求配置'));
+    assert.ok(html.includes('2. 预览与输出'));
+    assert.ok(html.includes('data-inspector="step1"'));
+    assert.ok(html.includes('data-inspector="step2"'));
+
+    assert.ok(editorJs.includes('id="task-options-slot"'));
+    assert.ok(editorJs.includes('id="go-step2"'));
+    assert.ok(editorJs.includes('下一步：预览与输出'));
+    assert.ok(editorJs.includes('onSpecDraftChange'));
+    assert.ok(editorJs.includes('validateSpec'));
+
+    assert.ok(workflowJs.includes('id="add-ref-candidate"'));
+    assert.ok(workflowJs.includes('id="add-ref-other-asset"'));
+    assert.ok(workflowJs.includes('其他资产候选'));
+    assert.ok(workflowJs.includes('id="add-ref-local"'));
+    assert.ok(workflowJs.includes('id="ref-local-input"'));
+    assert.equal(workflowJs.includes('add-ref-project'), false);
+    assert.equal(workflowJs.includes('/api/project-images'), false);
+    assert.ok(workflowJs.includes("${hasRefs ? '' : 'disabled'}"));
+    assert.ok(workflowJs.includes('tool-generate-row'));
+    assert.ok(workflowJs.includes('id="run-generate"'));
+    assert.ok(workflowJs.includes('id="staging-section"'));
+    assert.ok(workflowJs.includes('添加候选'));
+    assert.ok(workflowJs.includes('id="add-external-candidate"'));
+    assert.ok(workflowJs.includes('id="staging-external-input"'));
+    assert.ok(workflowJs.includes('id="commit-candidates"'));
+    assert.ok(workflowJs.includes('staged: true'));
+    assert.ok(workflowJs.includes("action: 'commit-candidates'"));
+    assert.ok(workflowJs.includes("action: 'discard-staged'"));
+    assert.equal(workflowJs.includes('import-dialog-form'), false);
+    assert.ok(workflowJs.includes('id="export-docx"'));
+    assert.ok(workflowJs.includes('id="export-pdf"'));
+    assert.ok(workflowJs.includes('复制文本'));
+    assert.ok(workflowJs.includes('buildTextOnlyPrompt'));
+
+    const textOnlyMatch = workflowJs.match(/function buildTextOnlyPrompt[\s\S]*?\n    \}/);
+    assert.ok(textOnlyMatch, 'buildTextOnlyPrompt function should exist');
+    assert.equal(textOnlyMatch[0].includes('参考图'), false);
+    assert.equal(textOnlyMatch[0].includes('本次只修改'), false);
+    assert.equal(textOnlyMatch[0].includes('correction'), false);
+});
+
+test('staged previews & mixed batch commit: stages multiple generated previews, discards one, atomically rejects bad batch, and commits mixed generated + external candidates', async (t) => {
+    const root = await fixture(t, 'image');
+    const workflow = createAssetWorkflow(root, {
+        detectLocal: false,
+        run: (project, id, options) => runCodex(project, id, {
+            ...options,
+            status: cliStatus,
+            execute: async ({ directory }) => { await output(directory, false); return { code: 0 }; }
+        })
+    });
+
+    const s1 = await workflow.action(await generation(root, workflow, { staged: true }));
+    const s2 = await workflow.action(await generation(root, workflow, { staged: true }));
+    const s3 = await workflow.action(await generation(root, workflow, { staged: true }));
+    assert.equal(s1.staged, true);
+    assert.equal(s2.staged, true);
+    await workflow.idle();
+
+    let snap = await workflow.snapshot();
+    assert.equal(snap.jobs.length, 0);
+    assert.equal(snap.stagedJobs.length, 3);
+    assert.equal(snap.states['ui.first'].state, 'ready');
+    assert.equal((await renderReview(root, { detectLocal: false })).includes(s1.job), false);
+
+    const stagedMeta = snap.stagedJobs.find((entry) => entry.id === s1.job);
+    await assert.rejects(
+        workflow.action({ action: 'save', job: s1.job, revision: stagedMeta.revision }),
+        /添加到候选列表/
+    );
+
+    const s3Meta = snap.stagedJobs.find((entry) => entry.id === s3.job);
+    await workflow.action({ action: 'discard-staged', job: s3.job, revision: s3Meta.revision });
+    await assert.rejects(access(jobDirectory(root, s3.job)), { code: 'ENOENT' });
+
+    snap = await workflow.snapshot();
+    assert.equal(snap.stagedJobs.length, 2);
+
+    const webpBytes = await sharp({ create: { width: 128, height: 128, channels: 4, background: '#63BDE6' } }).webp().toBuffer();
+    const pngBytes = await sharp({ create: { width: 128, height: 128, channels: 4, background: '#72D6B7' } }).png().toBuffer();
+    const editor = await readEditor(root);
+
+    // Atomic validation failure: invalid SVG in externalImports leaves s1 & s2 staged untouched.
+    await assert.rejects(
+        workflow.action({
+            action: 'commit-candidates',
+            assetId: 'ui.first',
+            revision: editor.revision,
+            format: 'image',
+            stage: 'production',
+            stagedJobIds: [s1.job, s2.job],
+            externalImports: [{ filename: 'bad.svg', format: 'image', contentBase64: Buffer.from(svg, 'utf8').toString('base64') }]
+        }),
+        /SVG/
+    );
+    snap = await workflow.snapshot();
+    assert.equal(snap.jobs.length, 0);
+    assert.equal(snap.stagedJobs.length, 2);
+
+    const middleware = createEditorMiddleware({ root, detectLocal: false }, workflow);
+    const server = createServer((request, response) => middleware(request, response, () => { response.statusCode = 404; response.end(); }));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+
+    const commitRes = await fetch(origin + '/dev/assets/api/workflow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            action: 'commit-candidates',
+            assetId: 'ui.first',
+            revision: editor.revision,
+            format: 'image',
+            stage: 'production',
+            stagedJobIds: [s1.job, s2.job],
+            externalImports: [
+                { filename: 'ext-1.webp', format: 'image', prompt: 'Custom external prompt', contentBase64: webpBytes.toString('base64') },
+                { filename: 'ext-2.png', format: 'image', prompt: '', contentBase64: pngBytes.toString('base64') }
+            ]
+        })
+    });
+    const committed = await commitRes.json();
+    assert.equal(commitRes.status, 200, JSON.stringify(committed));
+    assert.deepEqual(committed.promoted, [s1.job, s2.job]);
+    assert.equal(committed.imported.length, 2);
+    assert.equal(committed.jobs.length, 4);
+
+    snap = await workflow.snapshot();
+    assert.equal(snap.stagedJobs.length, 0);
+    assert.equal(snap.jobs.length, 4);
+    assert.equal(snap.states['ui.first'].state, 'review');
+
+    const firstExt = await readJob(root, committed.imported[0]);
+    const secondExt = await readJob(root, committed.imported[1]);
+    assert.equal(firstExt.prompt, 'Custom external prompt');
+    assert.equal(firstExt.provenance.promptSource, 'custom');
+    assert.equal(secondExt.provenance.promptSource, 'requirement');
+});
+
+test('external candidate crop & zoom: handles transparent pad/crop, opaque full-bleed clamping, no upscaling for low-res, and preserves raw.bin', async (t) => {
+    const wideOpaque = await sharp({ create: { width: 400, height: 200, channels: 4, background: { r: 99, g: 189, b: 230, alpha: 1 } } }).png().toBuffer();
+    const tinyOpaque = await sharp({ create: { width: 60, height: 30, channels: 4, background: { r: 99, g: 189, b: 230, alpha: 1 } } }).png().toBuffer();
+
+    // 1. Transparent: default contain pads top & bottom transparently to 1:1
+    const transContain = await applyCropTransform(wideOpaque, { canvas: [1024, 1024], background: 'transparent' }, { scale: 1, offsetX: 0, offsetY: 0 });
+    assert.equal(transContain.width, 400);
+    assert.equal(transContain.height, 400);
+    const transReport = await inspectImage(transContain.bytes, { canvas: [1024, 1024], exports: [32, 64], background: 'transparent' });
+    assert.deepEqual(transReport.errors, []);
+    assert.ok(transReport.transparent > 0);
+
+    // 2. Transparent: cover preset produces 200x200 full-bleed
+    const transCover = await applyCropTransform(wideOpaque, { canvas: [1024, 1024], background: 'transparent' }, { scale: 2, offsetX: 0, offsetY: 0 });
+    assert.equal(transCover.width, 200);
+    assert.equal(transCover.height, 200);
+
+    // 3. Transparent: custom zoom & offset works cleanly
+    const transCustom = await applyCropTransform(wideOpaque, { canvas: [1024, 1024], background: 'transparent' }, { scale: 0.7, offsetX: 0.1, offsetY: -0.05 });
+    assert.equal(transCustom.width, transCustom.height);
+    assert.ok(Math.abs(transCustom.crop.scale - 0.7) < 0.001);
+
+    // 4. Opaque: invalid low zoom & out-of-bounds pan are strictly clamped to full-bleed opaque
+    const opaqueClamped = await applyCropTransform(wideOpaque, { canvas: [1024, 1024], background: 'opaque' }, { scale: 0.5, offsetX: 5, offsetY: -5 });
+    assert.equal(opaqueClamped.width, 200);
+    assert.equal(opaqueClamped.height, 200);
+    assert.equal(opaqueClamped.crop.scale, 2);
+    const opaqueReport = await inspectImage(opaqueClamped.bytes, { canvas: [1024, 1024], exports: [32, 64], background: 'opaque' });
+    assert.deepEqual(opaqueReport.errors, []);
+    assert.equal(opaqueReport.transparent, 0);
+
+    // 5. Low-resolution source: never upscaled to fake passing maxExport
+    const lowLayout = computeCropLayout({ srcWidth: 60, srcHeight: 30, canvas: [128, 128], background: 'opaque', crop: { scale: 2, offsetX: 0, offsetY: 0 } });
+    assert.equal(lowLayout.outWidth, 30);
+    assert.equal(lowLayout.outHeight, 30);
+    const lowRes = await applyCropTransform(tinyOpaque, { canvas: [128, 128], background: 'opaque' }, { scale: 2, offsetX: 0, offsetY: 0 });
+    const lowReport = await inspectImage(lowRes.bytes, { canvas: [128, 128], exports: [32, 96], background: 'opaque' });
+    assert.ok(lowReport.errors.some((msg) => msg.includes('源图小于最大交付尺寸')));
+
+    // 6. End-to-end HTTP commit-candidates on opaque and transparent assets + raw.bin preservation + UI checks
+    const root = await fixture(t, 'image');
+    const catalogPath = path.join(root, 'art/catalog.json');
+    const catalog = JSON.parse(await readFile(catalogPath, 'utf8'));
+    catalog.profiles.icon = { style: 'icons', canvas: [128, 128], exports: [32, 64], background: 'transparent', prompt: '透明图标' };
+    catalog.assets.push({ id: 'icon.badge', name: '徽章', profile: 'icon', format: 'image', source: 'docs/art.md', heading: '测试', brief: '蓝色徽章' });
+    await saveJson(catalogPath, catalog);
+
+    const workflow = createAssetWorkflow(root, { detectLocal: false });
+    const middleware = createEditorMiddleware({ root, detectLocal: false }, workflow);
+    const server = createServer((request, response) => middleware(request, response, () => { response.statusCode = 404; response.end(); }));
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const editor = await readEditor(root);
+
+    // Invalid crop param rejected with 400
+    const badCropRes = await fetch(origin + '/dev/assets/api/workflow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            action: 'commit-candidates',
+            assetId: 'ui.first',
+            revision: editor.revision,
+            externalImports: [{ filename: 'wide.png', format: 'image', crop: { scale: 'bad' }, contentBase64: wideOpaque.toString('base64') }]
+        })
+    });
+    assert.equal(badCropRes.status, 400);
+
+    // Opaque asset with explicit crop
+    const opaqueCommit = await (await fetch(origin + '/dev/assets/api/workflow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            action: 'commit-candidates',
+            assetId: 'ui.first',
+            revision: editor.revision,
+            externalImports: [{
+                filename: 'wide-opaque.png',
+                format: 'image',
+                crop: { scale: 2.2, offsetX: 0.04, offsetY: 0 },
+                contentBase64: wideOpaque.toString('base64')
+            }]
+        })
+    })).json();
+    const opaqueJob = await readJob(root, opaqueCommit.imported[0]);
+    assert.deepEqual(opaqueJob.report.errors, []);
+    assert.equal(opaqueJob.report.width, opaqueJob.report.height);
+    assert.ok(opaqueJob.provenance.crop);
+    const rawMeta = await sharp(path.join(jobDirectory(root, opaqueJob.id), 'raw.bin')).metadata();
+    assert.equal(rawMeta.width, 400);
+    assert.equal(rawMeta.height, 200);
+
+    // Transparent asset without explicit crop still auto-fits via default transparent contain
+    const transCommit = await (await fetch(origin + '/dev/assets/api/workflow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            action: 'commit-candidates',
+            assetId: 'icon.badge',
+            revision: editor.revision,
+            externalImports: [{
+                filename: 'wide-icon.png',
+                format: 'image',
+                contentBase64: wideOpaque.toString('base64')
+            }]
+        })
+    })).json();
+    const transJob = await readJob(root, transCommit.imported[0]);
+    assert.deepEqual(transJob.report.errors, []);
+    assert.equal(transJob.report.width, 128);
+    assert.equal(transJob.report.height, 128);
+    assert.ok(transJob.report.transparent > 0);
+
+    // UI markers for avatar-style crop editor
+    const workflowJs = await (await fetch(origin + '/dev/assets/workflow.js')).text();
+    assert.ok(workflowJs.includes('openCropEditorDialog'));
+    assert.ok(workflowJs.includes('id="crop-preset-contain"'));
+    assert.ok(workflowJs.includes('id="crop-preset-cover"'));
+    assert.ok(workflowJs.includes('id="crop-zoom-slider"'));
+    assert.ok(workflowJs.includes('data-edit-crop'));
+    assert.ok(workflowJs.includes('分辨率不足'));
 });

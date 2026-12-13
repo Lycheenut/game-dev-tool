@@ -23,7 +23,7 @@ export async function renderReview(root, options = {}) {
     const opts = normalizeAssetOptions(rest);
     const registry = await resolveCliRegistry(root, opts);
     const project = await readProject(root, { ...opts, registry });
-    const jobs = await listJobs(root, opts);
+    const jobs = (await listJobs(root, opts)).filter((job) => !job.staged);
     const labelFor = (id) => project.profiles[id]?.label ?? opts.profileLabels[id] ?? id;
     const thumbnails = new Map(await Promise.all(jobs.filter((job) => ['candidate', 'approved', 'rejected'].includes(job.status))
         .map(async (job) => [job.id, await dataImage(root, job, 'preview', opts)])));

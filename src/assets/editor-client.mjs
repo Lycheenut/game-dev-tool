@@ -8,7 +8,7 @@ const formatLabels = { image: '位图（文生图）', svg: '矢量图（SVG）'
 const parameters = new URLSearchParams(location.search);
 let tab = ['assets', 'profiles', 'colors'].includes(parameters.get('tab')) ? parameters.get('tab') : 'assets';
 let selected = parameters.get('asset') ?? parameters.get('profile');
-let inspectorTab = 'spec';
+let inspectorTab = 'step1';
 let data, dirty = false, busy = false;
 let stateFilter = 'all';
 
@@ -48,15 +48,30 @@ function confirmDialog(title, message, acceptLabel = '确认', { cancelLabel = '
 }
 
 function setInspectorTab(nextTab) {
-    inspectorTab = nextTab;
     const isAssetDetail = tab === 'assets' && selected !== '__new__';
+    if (isAssetDetail && nextTab === 'step2') {
+        const form = $('#form');
+        if (form && !form.checkValidity()) {
+            inspectorTab = 'step1';
+            $('#inspector-tabs').hidden = false;
+            document.querySelectorAll('[data-inspector]').forEach((btn) => {
+                btn.setAttribute('aria-pressed', String(btn.dataset.inspector === 'step1'));
+            });
+            $('#panel').hidden = false;
+            $('#generation-panel').hidden = true;
+            form.reportValidity();
+            return;
+        }
+    }
+    inspectorTab = nextTab === 'step2' ? 'step2' : 'step1';
     $('#inspector-tabs').hidden = !isAssetDetail;
     document.querySelectorAll('[data-inspector]').forEach((btn) => {
         btn.setAttribute('aria-pressed', String(btn.dataset.inspector === inspectorTab));
     });
     if (isAssetDetail) {
-        $('#panel').hidden = inspectorTab !== 'spec';
-        $('#generation-panel').hidden = inspectorTab !== 'generate';
+        $('#panel').hidden = inspectorTab !== 'step1';
+        $('#generation-panel').hidden = inspectorTab !== 'step2';
+        if (inspectorTab === 'step2') workflow.renderPreview?.();
     } else {
         $('#panel').hidden = false;
         $('#generation-panel').hidden = true;
@@ -74,26 +89,40 @@ const workflow = createWorkflowUI({
         const values = Object.fromEntries(new FormData(form));
         return {
             ...current,
+            name: (values.name ?? current.name ?? '').trim(),
             profile: values.profile || current.profile,
             format: values.format || current.format || 'image',
             brief: (values.brief ?? current.brief).trim(),
+            source: values.source || current.source,
+            heading: (values.heading ?? current.heading ?? '').trim(),
             canvas: values.customCanvas ? [Number(values.canvasWidth), Number(values.canvasHeight)] : undefined
         };
     },
     notify: status,
     confirm: confirmDialog,
     onChange: () => { if (data) { renderFilters(); renderList(); renderHeading(); } },
+    onRequestStep: (step) => setInspectorTab(step),
     onRequestRefine: () => {
-        setInspectorTab('generate');
-        const correction = $('#generation-panel [name=correction]');
+        setInspectorTab('step1');
+        const correction = $('#task-options-slot [name=correction]');
         correction?.focus();
+    },
+    validateSpec: () => {
+        const form = $('#form');
+        if (!form) return false;
+        if (!form.checkValidity()) {
+            setInspectorTab('step1');
+            form.reportValidity();
+            return false;
+        }
+        return true;
     },
     beforeGenerate: async () => {
         if (busy) return false;
         const form = $('#form');
         if (!form) return false;
         if (!form.checkValidity()) {
-            setInspectorTab('spec');
+            setInspectorTab('step1');
             form.reportValidity();
             return false;
         }
@@ -103,7 +132,7 @@ const workflow = createWorkflowUI({
         if (busy) return false;
         if (dirty) {
             status('请先保存需求后再保存版本', 'error');
-            setInspectorTab('spec');
+            setInspectorTab('step1');
             return false;
         }
         return true;
@@ -296,9 +325,8 @@ function assetForm(asset, existing) {
     const supportedFormats = data.config?.supportedFormats ?? ['image', 'svg'];
     const currentFormat = asset.format ?? data.config?.defaultFormat ?? 'image';
     const formatChoices = supportedFormats.includes(currentFormat) ? supportedFormats : [...supportedFormats, currentFormat];
-    return `
-    <form id="form" class="inspector-form">
-        <fieldset class="inspector-form__body">
+    const fieldsMarkup = `
+        <fieldset class="${existing ? 'step1-spec-fieldset' : 'inspector-form__body'}">
             ${!existing ? `<div class="inspector-form__title"><h2>新建资产</h2></div>` : ''}
             <div class="fields">
                 ${!existing ? `<label class="dev-field wide">资产 ID<input class="setup-field__input" name="id" required pattern="[a-z0-9]+([.\\-][a-z0-9]+)*" value="${escape(asset.id)}" placeholder="如 item.potion" title="小写字母、数字、点或连字符"></label>` : `<input type="hidden" name="id" value="${escape(asset.id)}">`}
@@ -326,9 +354,24 @@ function assetForm(asset, existing) {
                     </div>
                 </section>
             </div>
-        </fieldset>
-        ${actions(existing ? '保存需求' : '创建资产', !existing)}
-    </form>`;
+        </fieldset>`;
+    if (!existing) {
+        return `<form id="form" class="inspector-form">${fieldsMarkup}${actions('创建资产', true)}</form>`;
+    }
+    return `
+    <div class="step1-layout">
+        <div class="step1-body">
+            <form id="form" class="step1-spec-form">${fieldsMarkup}</form>
+            <div id="task-options-slot" class="step1-task-section"></div>
+        </div>
+        <div class="inspector-footer inspector-footer--split">
+            <div class="inspector-footer__group">
+                <button id="reset" class="button button--ghost" type="button" disabled>撤销修改</button>
+                <button id="save" class="button button--secondary" type="submit" form="form" disabled>保存需求</button>
+            </div>
+            <button id="go-step2" class="button button--primary" type="button">下一步：预览与输出 →</button>
+        </div>
+    </div>`;
 }
 
 function profileForm(id, profile) {
@@ -411,7 +454,7 @@ function render(draft) {
     $('#workflow-panel').hidden = !showWorkflow;
     $('#workspace-body').classList.toggle('workbench-split--single', !showWorkflow);
     if (showWorkflow) workflow.render(asset);
-    setInspectorTab(showWorkflow ? inspectorTab : 'spec');
+    setInspectorTab(showWorkflow ? inspectorTab : 'step1');
 
     renderList();
     renderFilters();
@@ -434,6 +477,7 @@ function render(draft) {
         syncDirtyState(false);
         render();
     });
+    $('#go-step2')?.addEventListener('click', () => setInspectorTab('step2'));
 
     if (tab === 'assets') {
         const sync = () => {
@@ -452,7 +496,10 @@ function render(draft) {
             $('#profile-spec').textContent = `${profile.canvas.join('×')} px · 导出 ${profile.exports.join('/')} px · ${profile.background === 'transparent' ? '透明' : '不透明'}`;
             $('#profile-summary').textContent = profile.prompt;
         };
-        form.addEventListener('change', sync);
+        form.addEventListener('change', () => {
+            sync();
+            if (showWorkflow) workflow.onSpecDraftChange?.();
+        });
         sync();
         $('#edit-profile').addEventListener('click', (event) => {
             if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;

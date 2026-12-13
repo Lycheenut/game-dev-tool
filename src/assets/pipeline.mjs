@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile, readdir, rename, open, unlink, access, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { inspectImage, normalizeImage, exportImage, compositeEdit, validateExternalImport } from './images.mjs';
+import { inspectImage, normalizeImage, exportImage, compositeEdit, validateExternalImport, normalizeReferenceImageBytes, applyCropTransform } from './images.mjs';
 import { normalizeAssetOptions } from './options.mjs';
 
 export const workspace = '.asset-work';
@@ -165,6 +165,64 @@ export function buildAssetPrompt({ asset, profile, colors, stage = 'production',
     ].join('\n');
 }
 
+/**
+ * Resolve one or more edit-target reference images from candidates, project files, or uploads.
+ */
+export async function resolveEditReferences(root, assetId, options = {}) {
+    const opts = normalizeAssetOptions(options);
+    const editReferences = [];
+    let primaryParentId = null;
+    if (Array.isArray(options.referenceImages)) {
+        for (const item of options.referenceImages) {
+            if (!item || typeof item !== 'object') throw new Error('无效的参考原图项。');
+            if (item.kind === 'candidate') {
+                if (typeof item.jobId !== 'string' || !item.jobId.trim()) throw new Error('请选择有效的候选任务。');
+                const job = await readJob(root, item.jobId, opts);
+                if (!['candidate', 'approved', 'rejected'].includes(job.status)) {
+                    throw new Error('参考候选必须是有效的已完成候选。');
+                }
+                const bytes = await readFile(path.join(jobDirectory(root, job.id, opts), 'output.png'));
+                const sameAsset = job.spec.assetId === assetId;
+                if (sameAsset && !primaryParentId) primaryParentId = job.id;
+                editReferences.push({
+                    role: 'edit-target',
+                    bytes,
+                    label: sameAsset
+                        ? `已有候选 · ${job.id}`
+                        : `其他资产候选 · ${job.name || job.spec.assetId} · ${job.id}`,
+                    source: { kind: 'candidate', jobId: job.id, assetId: job.spec.assetId }
+                });
+            } else if (item.kind === 'upload') {
+                let raw = null;
+                if (item.bytes instanceof Uint8Array) raw = item.bytes;
+                else if (typeof item.contentBase64 === 'string' && item.contentBase64.trim()) {
+                    raw = Buffer.from(item.contentBase64, 'base64');
+                }
+                if (!raw || !raw.length) throw new Error('请上传非空的本地参考图片。');
+                const safeFilename = path.basename(String(item.filename || 'upload.png'));
+                const bytes = await normalizeReferenceImageBytes(raw, safeFilename);
+                editReferences.push({
+                    role: 'edit-target',
+                    bytes,
+                    label: `本地文件 · ${safeFilename}`,
+                    source: { kind: 'upload', filename: safeFilename }
+                });
+            } else {
+                throw new Error('不支持的参考原图来源。');
+            }
+        }
+    } else if (options.edit) {
+        const parent = await readJob(root, options.edit, opts);
+        if (parent.spec.assetId !== assetId || !['candidate', 'approved', 'rejected'].includes(parent.status)) {
+            throw new Error('返修原图必须是同一资产的有效候选。');
+        }
+        const bytes = await readFile(path.join(jobDirectory(root, parent.id, opts), 'output.png'));
+        primaryParentId = parent.id;
+        editReferences.push({ role: 'edit-target', bytes });
+    }
+    return { editReferences, primaryParentId };
+}
+
 export async function prepare(root, assetId, options = {}) {
     const opts = normalizeAssetOptions(options);
     const registry = await getRegistry(root, opts);
@@ -180,11 +238,13 @@ export async function prepare(root, assetId, options = {}) {
     const route = options.route ?? defaultRoute;
     const isExternal = route === 'external';
     if (!route || (!isExternal && !registry.supports(route, format))) throw new Error('所选工具不支持当前图像类型。');
-    const parent = options.edit ? await readJob(root, options.edit, opts) : null;
-    if (parent && (parent.spec.assetId !== assetId || !['candidate', 'approved', 'rejected'].includes(parent.status))) throw new Error('返修原图必须是同一资产的有效候选。');
-    if ((options.mask || options.correction) && !parent) throw new Error('使用蒙版与修改要求时，需要选择参考原图。');
-    const references = [];
-    if (parent) references.push({ role: 'edit-target', bytes: await readFile(path.join(jobDirectory(root, parent.id, opts), 'output.png')) });
+    const { editReferences, primaryParentId } = await resolveEditReferences(root, assetId, {
+        ...opts,
+        edit: options.edit,
+        referenceImages: options.referenceImages
+    });
+    if ((options.mask || options.correction) && editReferences.length === 0) throw new Error('使用蒙版与修改要求时，需要选择参考原图。');
+    const references = [...editReferences];
     const styleReference = options.styleReference ?? 'none';
     if (!['none', 'master'].includes(styleReference)) throw new Error('风格参考只能选择不附加或已批准的类别参考图。');
     const master = styleReference === 'master' ? project.masters[profile.style] : null;
@@ -200,12 +260,17 @@ export async function prepare(root, assetId, options = {}) {
         canvas: asset.canvas ?? profile.canvas, exports: profile.exports, background: profile.background,
         format, route, model: null, stage, styleReference,
         variant: options.variant ?? '1', colors: project.colors, brief: asset.brief,
-        stylePrompt: profile.prompt, correction: options.correction ?? '', parent: parent?.id ?? null,
-        references: references.map((ref, index) => ({ role: ref.role, sha256: digest(ref.bytes), file: `reference-${index}.png` })),
+        stylePrompt: profile.prompt, correction: options.correction ?? '', parent: primaryParentId ?? null,
+        references: references.map((ref, index) => ({
+            role: ref.role,
+            sha256: digest(ref.bytes),
+            file: `reference-${index}.png`,
+            ...(ref.source ? { source: ref.source } : {})
+        })),
         maskHash: mask ? digest(mask) : null
     };
     const fingerprint = digest(JSON.stringify(canonical(spec)));
-    const existing = (await listJobs(root, opts)).find((job) => job.fingerprint === fingerprint && job.status !== 'rejected');
+    const existing = (await listJobs(root, opts)).find((job) => !job.staged && job.fingerprint === fingerprint && job.status !== 'rejected');
     if (existing) return existing;
     const id = `${assetId}-${fingerprint.slice(0, 10)}-${randomUUID().slice(0, 8)}`;
     const directory = jobDirectory(root, id, opts);
@@ -238,7 +303,7 @@ export async function importCandidate(root, id, bytes, provenance = { provider: 
     const job = await readJob(root, id, opts);
     if (!['prepared', 'queued', 'running', 'unknown', 'failed'].includes(job.status)) throw new Error('候选已存在，返修请创建新任务。');
     const directory = jobDirectory(root, id, opts);
-    await writeFile(path.join(directory, 'raw.bin'), bytes);
+    await writeFile(path.join(directory, 'raw.bin'), options.rawBytes ?? bytes);
     let output = await normalizeImage(bytes);
     if (job.spec.maskHash) output = await compositeEdit(await readFile(path.join(directory, 'reference-0.png')), output, await readFile(path.join(directory, 'mask.png')));
     await writeFile(path.join(directory, 'output.png'), output);
@@ -257,6 +322,23 @@ export async function importExternalCandidate(root, assetId, bytes, options = {}
     if (!asset) throw new Error(`未知资产：${assetId}`);
     const format = options.format ?? asset.format ?? 'image';
     const validated = await validateExternalImport(bytes, format);
+    const profile = project.profiles[asset.profile];
+    const canvas = asset.canvas ?? profile.canvas;
+    let candidateBytes = validated.bytes;
+    let appliedCrop = null;
+    if (format === 'image') {
+        const ratioMismatch = validated.width > 0 && validated.height > 0
+            && Math.abs(validated.width / validated.height - canvas[0] / canvas[1]) > 0.01;
+        if (options.crop || (options.enforceCanvasFit && ratioMismatch)) {
+            const transformed = await applyCropTransform(
+                validated.bytes,
+                { canvas, background: profile.background },
+                options.crop ?? {}
+            );
+            candidateBytes = transformed.bytes;
+            appliedCrop = transformed.crop;
+        }
+    }
     const customPrompt = typeof options.prompt === 'string' ? options.prompt.trim() : '';
     const prepared = await prepare(root, assetId, {
         ...opts,
@@ -280,9 +362,10 @@ export async function importExternalCandidate(root, assetId, bytes, options = {}
             model: null,
             originalFormat: validated.sourceFormat,
             ...(options.filename ? { originalFilename: path.basename(String(options.filename)) } : {}),
+            ...(appliedCrop ? { crop: appliedCrop } : {}),
             promptSource: customPrompt ? 'custom' : 'requirement'
         };
-        const candidate = await importCandidate(root, prepared.id, validated.bytes, provenance, opts);
+        const candidate = await importCandidate(root, prepared.id, candidateBytes, provenance, { ...opts, rawBytes: bytes });
         return { job: candidate, usedDefaultPrompt: !customPrompt };
     } catch (error) {
         if (isNewPrepared) {
@@ -296,6 +379,7 @@ export async function decide(root, id, { reviewer, reject = false, note = '', ma
     const opts = normalizeAssetOptions(rest);
     if (reject && !reviewer?.trim()) throw new Error('请填写实际审核人 --reviewer。');
     const job = await readJob(root, id, opts);
+    if (job.staged) throw new Error('请先将该预览添加到候选列表。');
     if (job.status !== 'candidate') throw new Error('只能审核候选状态的任务。');
     if (reject) {
         if (!note.trim()) throw new Error('退回需要填写 --note 原因。');

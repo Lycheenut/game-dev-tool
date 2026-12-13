@@ -5,6 +5,7 @@ import { digest, saveJson, validateProject, withLock, readJob, jobDirectory, loc
 import { createAssetWorkflow } from './workflow.mjs';
 import { normalizeAssetOptions } from './options.mjs';
 import { resolveCliRegistry } from './generators.mjs';
+import { buildBriefDocument, renderBriefDocx, renderBriefPdf } from './brief-export.mjs';
 
 const styleFilePath = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '../../style.css');
 const fail = (message, status = 422) => Object.assign(new Error(message), { status });
@@ -171,10 +172,11 @@ export function createEditorMiddleware(rootOrOptions = {}, workflowArg) {
         const editorApi = pathname === `${basePath}/api/editor`;
         const workflowApi = pathname === `${basePath}/api/workflow`;
         const statusApi = pathname === `${basePath}/api/status`;
+        const exportApi = pathname === `${basePath}/api/export`;
         const image = pathname === `${basePath}/image`;
         const source = pathname === `${basePath}/source`;
         const api = editorApi || workflowApi;
-        if (!isHtml && !file && !api && !image && !source && !statusApi) return next?.();
+        if (!isHtml && !file && !api && !image && !source && !statusApi && !exportApi) return next?.();
 
         const json = (status, value) => {
             response.statusCode = status;
@@ -230,17 +232,34 @@ export function createEditorMiddleware(rootOrOptions = {}, workflowArg) {
                 response.end(content);
                 return;
             }
-            if (!api || request.method !== 'POST') return json(405, { error: '不支持的请求方法。' });
-            const MAX_BODY_BYTES = 40 * 1024 * 1024;
+            if ((!api && !exportApi) || request.method !== 'POST') return json(405, { error: '不支持的请求方法。' });
+            const MAX_BODY_BYTES = 64 * 1024 * 1024;
             const chunks = [];
             let totalBytes = 0;
             for await (const chunk of request) {
                 totalBytes += chunk.length;
-                if (totalBytes > MAX_BODY_BYTES) throw fail('上传内容超过大小限制（最大 25 MB）。', 413);
+                if (totalBytes > MAX_BODY_BYTES) throw fail('上传内容超过大小限制。', 413);
                 chunks.push(chunk);
             }
             let body;
             try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw fail('请求不是有效 JSON。', 400); }
+            if (exportApi) {
+                if (!['docx', 'pdf'].includes(body?.format)) throw fail('仅支持导出 .docx 或 .pdf 格式。', 400);
+                const doc = await buildBriefDocument(root, body, opts);
+                const bytes = body.format === 'docx' ? await renderBriefDocx(doc) : await renderBriefPdf(doc);
+                const asciiSafeId = doc.asset.id.replace(/[^a-zA-Z0-9._-]+/g, '-') || 'asset';
+                const filename = `${asciiSafeId}-brief.${body.format}`;
+                response.statusCode = 200;
+                response.setHeader(
+                    'Content-Type',
+                    body.format === 'docx'
+                        ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                        : 'application/pdf'
+                );
+                response.setHeader('Content-Disposition', `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+                response.end(bytes);
+                return;
+            }
             json(200, editorApi ? await saveEditor(root, body, opts) : await workflow.action(body));
         } catch (error) {
             json(error.status ?? (error.message.includes('已有资产操作') ? 409 : 422), { error: error.message });

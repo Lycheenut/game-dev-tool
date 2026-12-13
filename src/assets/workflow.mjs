@@ -3,12 +3,20 @@ import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { readProject, listJobs, readJob, saveJob, prepare, importExternalCandidate, decide, checkCurrent, withLock, digest, readJson, jobDirectory, localPath } from './pipeline.mjs';
 import { resolveCliRegistry, runCli, collectCli, allCliStatus } from './generators.mjs';
-import { exportImage } from './images.mjs';
+import { exportImage, validateExternalImport } from './images.mjs';
 import { normalizeAssetOptions } from './options.mjs';
 
 export { runCli, collectCli };
 
 const fail = (message, status = 409) => Object.assign(new Error(message), { status });
+function parseCropParam(crop) {
+    if (crop === undefined || crop === null) return undefined;
+    if (typeof crop !== 'object' || Array.isArray(crop)
+        || !Number.isFinite(crop.scale) || !Number.isFinite(crop.offsetX) || !Number.isFinite(crop.offsetY)) {
+        throw fail('裁切参数格式无效。', 400);
+    }
+    return { scale: crop.scale, offsetX: crop.offsetX, offsetY: crop.offsetY };
+}
 const alive = (pid) => {
     if (!Number.isInteger(pid) || pid < 1) return false;
     try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
@@ -43,7 +51,7 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
         const manifest = await readJson(localPath(root, `${opts.publicDir}/${opts.releasePrefix}/manifest.json`), null);
         const masterJobs = new Set(Object.values(project.masters ?? {}).map((entry) => entry?.job).filter(Boolean));
         const publishedJobs = new Set(Object.values(manifest?.assets ?? {}).map((entry) => entry?.job).filter(Boolean));
-        const jobs = await Promise.all((await listJobs(root, opts)).map(async (job) => {
+        const allJobs = await Promise.all((await listJobs(root, opts)).map(async (job) => {
             let stale = '';
             try { await checkCurrent(root, job, { ...opts, registry }); } catch (error) { stale = error.message; }
             const running = isActive(job);
@@ -63,6 +71,8 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
                 preview: job.sha256 ? imageUrl(job.id, 'preview', opts.basePath) : null
             };
         }));
+        const jobs = allJobs.filter((job) => !job.staged);
+        const stagedJobs = allJobs.filter((job) => Boolean(job.staged));
         const states = Object.fromEntries(project.assets.map((asset) => {
             const history = jobs.filter((job) => job.spec.assetId === asset.id);
             const latest = history.at(-1);
@@ -76,7 +86,7 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
                 : approved ? 'approved' : 'ready';
             return [asset.id, { state, latest: latest?.id ?? null, pending: pending.map((job) => job.id), approved: approved?.id ?? null }];
         }));
-        return { jobs, states, masters: project.masters, colors: project.colors, published: manifest?.assets ?? {} };
+        return { jobs, stagedJobs, states, masters: project.masters, colors: project.colors, published: manifest?.assets ?? {} };
     }
 
     function enqueue(job) {
@@ -99,13 +109,16 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
 
     async function action(body) {
         if (body.action === 'generate') {
+            const staged = body.staged === true;
             const job = await transaction(async () => {
                 const jobs = await listJobs(root, opts);
                 const [catalog, design] = await Promise.all([opts.catalogPath, opts.designPath].map((file) => readFile(localPath(root, file), 'utf8')));
                 if (body.revision !== digest(catalog + '\0' + design)) throw fail('需求已变化，请重新加载后生成。');
-                const history = jobs.filter((entry) => entry.spec.assetId === body.assetId);
-                if (history.some((entry) => isActive(entry))) throw fail('该资产已有任务排队或运行中。');
-                if (history.some((entry) => ['running', 'queued', 'unknown'].includes(entry.status))) throw fail('先收集或确认结束结果待核对的任务，再生成新候选。');
+                if (!staged) {
+                    const history = jobs.filter((entry) => !entry.staged && entry.spec.assetId === body.assetId);
+                    if (history.some((entry) => isActive(entry))) throw fail('该资产已有任务排队或运行中。');
+                    if (history.some((entry) => ['running', 'queued', 'unknown'].includes(entry.status))) throw fail('先收集或确认结束结果待核对的任务，再生成新候选。');
+                }
                 const registry = await resolveCliRegistry(root, opts);
                 const asset = JSON.parse(catalog).assets.find((entry) => entry.id === body.assetId);
                 const format = body.format ?? asset?.format ?? 'image';
@@ -113,6 +126,9 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
                 const route = body.route ?? defaultRoute;
                 if (!['image', 'svg'].includes(format) || !route || !registry.supports(route, format)) {
                     throw fail('请选择受支持的图像类型与生成工具。', 422);
+                }
+                if (body.referenceImages !== undefined && !Array.isArray(body.referenceImages)) {
+                    throw fail('参考原图列表格式无效。', 400);
                 }
                 const prepared = await prepare(root, body.assetId, {
                     ...opts,
@@ -123,15 +139,95 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
                     styleReference: body.styleReference,
                     variant: randomUUID(),
                     edit: body.parent || undefined,
+                    referenceImages: body.referenceImages,
                     correction: body.correction || ''
                 });
+                if (staged) prepared.staged = true;
                 prepared.status = 'queued';
                 prepared.runnerPid = process.pid;
                 await saveJob(root, prepared, opts);
                 enqueue(prepared);
                 return prepared;
             });
-            return { job: job.id };
+            return staged ? { job: job.id, staged: true } : { job: job.id };
+        }
+        if (body.action === 'commit-candidates') {
+            const rawStagedIds = body.stagedJobIds === undefined ? [] : body.stagedJobIds;
+            const rawExternal = body.externalImports === undefined ? [] : body.externalImports;
+            if (!Array.isArray(rawStagedIds) || !Array.isArray(rawExternal)) {
+                throw fail('待添加候选列表格式无效。', 400);
+            }
+            const stagedJobIds = [...new Set(rawStagedIds)];
+            if (stagedJobIds.some((id) => typeof id !== 'string' || !id.trim())) {
+                throw fail('无效的预览任务 ID。', 400);
+            }
+            if (stagedJobIds.length + rawExternal.length === 0) {
+                throw fail('请先生成或导入至少一个候选。', 400);
+            }
+            return transaction(async () => {
+                const [catalog, design] = await Promise.all([opts.catalogPath, opts.designPath].map((file) => readFile(localPath(root, file), 'utf8')));
+                if (body.revision !== digest(catalog + '\0' + design)) throw fail('需求已变化，请重新加载后再添加候选。');
+                const asset = JSON.parse(catalog).assets.find((entry) => entry.id === body.assetId);
+                if (!asset) throw fail(`未知资产：${body.assetId}`, 404);
+
+                const stagedJobsToPromote = [];
+                for (const jobId of stagedJobIds) {
+                    const job = await readJob(root, jobId, opts);
+                    if (!job.staged || job.spec.assetId !== body.assetId || isActive(job) || job.status !== 'candidate') {
+                        throw fail('存在尚未完成或无效的生成预览，无法添加。', 409);
+                    }
+                    stagedJobsToPromote.push(job);
+                }
+
+                const validatedExternal = [];
+                for (const item of rawExternal) {
+                    if (!item || typeof item !== 'object') throw fail('外部候选数据无效。', 400);
+                    if (typeof item.contentBase64 !== 'string' || !item.contentBase64.trim()) {
+                        throw fail('请选择要导入的图片文件。', 400);
+                    }
+                    const bytes = Buffer.from(item.contentBase64, 'base64');
+                    if (!bytes.length) throw fail('请选择非空图片文件。', 400);
+                    const format = item.format ?? body.format ?? asset.format ?? 'image';
+                    if (!['image', 'svg'].includes(format)) throw fail('图像类型只能是 image 或 svg。', 422);
+                    const crop = parseCropParam(item.crop);
+                    try {
+                        await validateExternalImport(bytes, format);
+                    } catch (error) {
+                        if (error.status) throw error;
+                        throw fail(error.message, 422);
+                    }
+                    validatedExternal.push({ item, bytes, format, crop });
+                }
+
+                const promoted = [];
+                for (const job of stagedJobsToPromote) {
+                    delete job.staged;
+                    await saveJob(root, job, opts);
+                    promoted.push(job.id);
+                }
+
+                const imported = [];
+                for (const { item, bytes, format, crop } of validatedExternal) {
+                    try {
+                        const result = await importExternalCandidate(root, body.assetId, bytes, {
+                            ...opts,
+                            format,
+                            stage: item.stage ?? body.stage ?? 'production',
+                            styleReference: 'none',
+                            variant: randomUUID(),
+                            crop,
+                            enforceCanvasFit: true,
+                            prompt: typeof item.prompt === 'string' ? item.prompt : '',
+                            filename: typeof item.filename === 'string' ? item.filename : ''
+                        });
+                        imported.push(result.job.id);
+                    } catch (error) {
+                        if (error.status) throw error;
+                        throw fail(error.message, 422);
+                    }
+                }
+                return { jobs: [...promoted, ...imported], promoted, imported };
+            });
         }
         if (body.action === 'import') {
             if (typeof body.contentBase64 !== 'string' || !body.contentBase64.trim()) {
@@ -155,6 +251,7 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
                         variant: randomUUID(),
                         edit: body.parent || undefined,
                         correction: body.correction || '',
+                        crop: parseCropParam(body.crop),
                         prompt: typeof body.prompt === 'string' ? body.prompt : '',
                         filename: typeof body.filename === 'string' ? body.filename : ''
                     });
@@ -177,6 +274,13 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
                 job.status = 'failed';
                 job.error = '已核对并结束；再次生成将创建新候选。';
                 await saveJob(root, job, opts);
+            } else if (body.action === 'discard-staged') {
+                if (!job.staged) throw fail('只能移除暂存区的预览。', 409);
+                const jobsRoot = path.resolve(root, opts.workspace, 'jobs');
+                const targetDir = path.resolve(jobDirectory(root, job.id, opts));
+                if (path.dirname(targetDir) !== jobsRoot) throw fail('无效任务目录。', 400);
+                await rm(targetDir, { recursive: true, force: true });
+                return { job: job.id, discarded: true };
             } else if (body.action === 'delete') {
                 if (body.confirmed !== true) throw fail('请确认删除此候选版本。', 400);
                 const masters = await readJson(localPath(root, opts.mastersPath), {});
