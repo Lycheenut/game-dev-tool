@@ -78,6 +78,7 @@ export async function validateProject(root, catalog, design) {
     for (const [id, profile] of Object.entries(catalog.profiles)) {
         assertId(id);
         if (!profile || !hasText(profile.style) || !hasText(profile.prompt)) throw new Error(`请填写类别风格与描述：${id}`);
+        if (profile.label !== undefined && !hasText(profile.label)) throw new Error(`请填写风格规格名称：${id}`);
         if (!validCanvas(profile.canvas)) throw new Error(`无效画布：${id}`);
         if (!Array.isArray(profile.exports) || !profile.exports.length || !profile.exports.every(validEdge)
             || new Set(profile.exports).size !== profile.exports.length) throw new Error(`无效导出尺寸：${id}`);
@@ -127,10 +128,15 @@ export async function checkCurrent(root, job, options = {}) {
     const asset = project.assets.find((entry) => entry.id === job.spec.assetId);
     if (!asset) throw new Error('资产已移除。');
     const profile = project.profiles[asset.profile];
+    const currentColors = Array.isArray(job.spec.selectedColors)
+        ? Object.fromEntries(job.spec.selectedColors
+            .filter((token) => Object.hasOwn(project.colors, token))
+            .map((token) => [token, project.colors[token]]))
+        : project.colors;
     const current = {
         profile: asset.profile, style: profile.style,
         canvas: asset.canvas ?? profile.canvas, exports: profile.exports, background: profile.background,
-        colors: project.colors, brief: asset.brief, stylePrompt: profile.prompt
+        colors: currentColors, brief: asset.brief, stylePrompt: profile.prompt
     };
     for (const [key, value] of Object.entries(current)) {
         if (JSON.stringify(canonical(value)) !== JSON.stringify(canonical(job.spec[key]))) throw new Error(`任务规格已过期（${key}），请按当前需求生成新候选。`);
@@ -144,18 +150,34 @@ export async function checkCurrent(root, job, options = {}) {
     return asset;
 }
 
-export function buildAssetPrompt({ asset, profile, colors, stage = 'production', format, references = [], correction = '', includeFormatRules = false }) {
+export function buildAssetPrompt({
+    asset,
+    profile,
+    profileLabel,
+    colors = {},
+    selectedColors,
+    stage = 'production',
+    format,
+    references = [],
+    correction = '',
+    includeFormatRules = false
+}) {
     const canvas = asset.canvas ?? profile.canvas;
     const resolvedFormat = format ?? asset.format ?? 'image';
-    const primaryColors = [colors.primary, colors.secondary, colors.surface].filter(Boolean);
-    const colorSummary = (primaryColors.length ? primaryColors : Object.values(colors).slice(0, 3)).join('、');
+    const resolvedProfileLabel = (typeof profileLabel === 'string' && profileLabel.trim())
+        ? profileLabel.trim()
+        : (typeof profile?.label === 'string' && profile.label.trim() ? profile.label.trim() : asset.profile);
+    const selectedTokens = Array.isArray(selectedColors)
+        ? selectedColors.filter((token) => typeof token === 'string' && Object.hasOwn(colors, token))
+        : [];
+    const colorSummary = selectedTokens.map((token) => `${token} (${colors[token]})`).join('、');
     return [
-        `用途：${asset.profile} 资产，${stage === 'explore' ? '视觉探索候选' : '独立交付候选'}。`,
+        `用途：${resolvedProfileLabel} 资产，${stage === 'explore' ? '视觉探索候选' : '独立交付候选'}。`,
         `主体与画面要求：${asset.brief}`,
         `视觉语言：${profile.prompt}`,
         '仅交付当前资产本身；其他资产、文字、动态数值与交互状态由程序组合，不绘制整套使用界面。',
         `画布：${canvas.join('x')}。背景：${profile.background === 'transparent' ? '真实透明，保留柔和半透明边缘' : '完整不透明背景'}。`,
-        `主色参考：${colorSummary}；文本与数字不入画。`,
+        ...(colorSummary ? [`配色参考：${colorSummary}；文本与数字不入画。`] : []),
         ...references.map((ref, index) => `参考图 ${index + 1}：${ref.role === 'edit-target' ? '要修改的原图，保留未要求修改的形状、材质、光源和构图' : '仅作为风格与材质参考，主体按本任务要求'}。`),
         ...(correction ? [`本次只修改：${correction}`] : []),
         ...(includeFormatRules && resolvedFormat === 'svg'
@@ -255,11 +277,21 @@ export async function prepare(root, assetId, options = {}) {
     }
     const mask = options.mask ? await readFile(path.resolve(root, options.mask)) : null;
     if (mask) await compositeEdit(references[0].bytes, references[0].bytes, mask);
+    const selectedColors = Array.isArray(options.selectedColors)
+        ? Object.keys(project.colors).filter((token) => options.selectedColors.includes(token))
+        : [];
+    const appliedColors = Object.fromEntries(selectedColors.map((token) => [token, project.colors[token]]));
+    const profileLabel = (typeof profile.label === 'string' && profile.label.trim())
+        ? profile.label.trim()
+        : (typeof opts.profileLabels?.[asset.profile] === 'string' && opts.profileLabels[asset.profile].trim()
+            ? opts.profileLabels[asset.profile].trim()
+            : asset.profile);
     const spec = {
         assetId, profile: asset.profile, style: profile.style,
         canvas: asset.canvas ?? profile.canvas, exports: profile.exports, background: profile.background,
         format, route, model: null, stage, styleReference,
-        variant: options.variant ?? '1', colors: project.colors, brief: asset.brief,
+        variant: options.variant ?? '1', colors: appliedColors, selectedColors,
+        brief: asset.brief,
         stylePrompt: profile.prompt, correction: options.correction ?? '', parent: primaryParentId ?? null,
         references: references.map((ref, index) => ({
             role: ref.role,
@@ -279,7 +311,9 @@ export async function prepare(root, assetId, options = {}) {
     const prompt = customPrompt || buildAssetPrompt({
         asset,
         profile,
+        profileLabel,
         colors: project.colors,
+        selectedColors,
         stage,
         format,
         references: spec.references,

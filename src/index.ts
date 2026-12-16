@@ -40,9 +40,11 @@ export type {
 export type {
     ConfigToolEntryOptions,
     DevMenuOptions,
+    DevMenuSectionOptions,
     DevToolDefinition,
     DevToolHandle,
     DevToolMountContext,
+    DevToolSource,
     DevToolsController,
     DevToolsOptions,
     StaticRouteToolEntryOptions

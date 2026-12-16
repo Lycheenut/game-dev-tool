@@ -3,6 +3,8 @@ import {
     type ConfigToolCodegenRequestOptions
 } from './ConfigTool';
 
+export type DevToolSource = 'builtin' | 'injected';
+
 export interface DevToolHandle {
     destroy?(): void;
 }
@@ -21,7 +23,14 @@ export interface DevToolDefinition {
     description?: string;
     devOnly?: boolean;
     hidden?: boolean;
+    source?: DevToolSource;
     mount?: (context: DevToolMountContext) => void | DevToolHandle | Promise<void | DevToolHandle>;
+}
+
+export interface DevMenuSectionOptions {
+    title?: string;
+    summary?: string;
+    emptyText?: string;
 }
 
 export interface DevMenuOptions {
@@ -30,6 +39,8 @@ export interface DevMenuOptions {
     summary?: string;
     tools: DevToolDefinition[];
     isDev?: boolean;
+    builtinSection?: DevMenuSectionOptions;
+    injectedSection?: DevMenuSectionOptions;
 }
 
 export interface DevToolsOptions {
@@ -38,6 +49,8 @@ export interface DevToolsOptions {
     summary?: string;
     isDev?: boolean;
     tools?: DevToolDefinition[];
+    builtinSection?: DevMenuSectionOptions;
+    injectedSection?: DevMenuSectionOptions;
 }
 
 export interface DevToolsController {
@@ -59,6 +72,7 @@ export interface ConfigToolEntryOptions {
     description?: string;
     devOnly?: boolean;
     hidden?: boolean;
+    source?: DevToolSource;
     configPath?: string;
     codegen?: boolean | ConfigToolCodegenRequestOptions;
 }
@@ -70,6 +84,7 @@ export interface StaticRouteToolEntryOptions {
     description?: string;
     devOnly?: boolean;
     hidden?: boolean;
+    source?: DevToolSource;
 }
 
 function normalizeRoutePath(pathname: string): string {
@@ -98,7 +113,8 @@ function normalizeToolDefinition(tool: DevToolDefinition): DevToolDefinition {
         ...tool,
         id,
         label,
-        path: normalizeRoutePath(routePath)
+        path: normalizeRoutePath(routePath),
+        source: tool.source ?? 'injected'
     };
 }
 
@@ -127,8 +143,74 @@ function createElement<K extends keyof HTMLElementTagNameMap>(
     return node;
 }
 
+const BUILTIN_SECTION_DEFAULTS: Required<DevMenuSectionOptions> = {
+    title: '内置工具',
+    summary: '框架提供的基础开发与调试工具',
+    emptyText: '当前环境暂无可用的内置工具'
+};
+
+const INJECTED_SECTION_DEFAULTS: Required<DevMenuSectionOptions> = {
+    title: '自定义工具',
+    summary: '按项目需求注册的扩展工具',
+    emptyText: '暂无自定义功能，可通过 register() 注册自定义工具'
+};
+
+function createToolCard(tool: DevToolDefinition): HTMLElement {
+    const item = createElement('article', 'dev-menu__item');
+    const head = createElement('div', 'dev-menu__item-head');
+    const link = createElement('a', 'route-link', tool.label);
+    link.href = tool.path;
+    const routePath = createElement('span', 'dev-menu__item-path', tool.path);
+    head.append(link, routePath);
+    item.append(head);
+    if (tool.description) {
+        item.append(createElement('p', 'dev-menu__item-desc', tool.description));
+    }
+    return item;
+}
+
+function renderMenuSection(
+    kind: DevToolSource,
+    tools: DevToolDefinition[],
+    defaults: Required<DevMenuSectionOptions>,
+    overrides?: DevMenuSectionOptions
+): HTMLElement {
+    const titleText = overrides?.title ?? defaults.title;
+    const summaryText = overrides?.summary ?? defaults.summary;
+    const emptyText = overrides?.emptyText ?? defaults.emptyText;
+
+    const section = createElement('section', `dev-menu__section dev-menu__section--${kind}`);
+    section.setAttribute('aria-label', titleText);
+
+    const sectionHead = createElement('div', 'dev-menu__section-head');
+    const titleRow = createElement('div', 'dev-menu__section-title-row');
+    titleRow.append(
+        createElement('h2', 'dev-menu__section-title', titleText),
+        createElement('span', 'count-pill', String(tools.length))
+    );
+    sectionHead.append(titleRow);
+    if (summaryText) {
+        sectionHead.append(createElement('p', 'dev-menu__section-summary', summaryText));
+    }
+    section.append(sectionHead);
+
+    if (tools.length > 0) {
+        const actions = createElement('nav', 'dev-menu__actions');
+        actions.setAttribute('aria-label', titleText);
+        for (const tool of tools) {
+            actions.append(createToolCard(tool));
+        }
+        section.append(actions);
+    } else {
+        section.append(createElement('p', 'dev-menu__empty', emptyText));
+    }
+
+    return section;
+}
+
 /**
- * Renders the development tool menu shell and links for each visible tool.
+ * Renders the development tool menu shell split into framework built-in tools (top)
+ * and caller-injected tools (bottom).
  */
 export function mountDevMenu(options: DevMenuOptions): void {
     const isDev = options.isDev ?? true;
@@ -140,27 +222,20 @@ export function mountDevMenu(options: DevMenuOptions): void {
         createElement('p', 'dev-menu__summary', options.summary ?? '项目开发与调试工具入口')
     );
 
-    const actions = createElement('nav', 'dev-menu__actions');
-    actions.setAttribute('aria-label', options.title ?? '开发工具');
-    for (const rawTool of options.tools) {
-        const tool = normalizeToolDefinition(rawTool);
-        if (!isToolVisible(tool, isDev)) {
-            continue;
-        }
-        const item = createElement('article', 'dev-menu__item');
-        const head = createElement('div', 'dev-menu__item-head');
-        const link = createElement('a', 'route-link', tool.label);
-        link.href = tool.path;
-        const routePath = createElement('span', 'dev-menu__item-path', tool.path);
-        head.append(link, routePath);
-        item.append(head);
-        if (tool.description) {
-            item.append(createElement('p', 'dev-menu__item-desc', tool.description));
-        }
-        actions.append(item);
-    }
+    const visibleTools = options.tools
+        .map((rawTool) => normalizeToolDefinition(rawTool))
+        .filter((tool) => isToolVisible(tool, isDev));
 
-    container.append(header, actions);
+    const builtinTools = visibleTools.filter((tool) => tool.source === 'builtin');
+    const injectedTools = visibleTools.filter((tool) => tool.source !== 'builtin');
+
+    const sections = createElement('div', 'dev-menu__sections');
+    sections.append(
+        renderMenuSection('builtin', builtinTools, BUILTIN_SECTION_DEFAULTS, options.builtinSection),
+        renderMenuSection('injected', injectedTools, INJECTED_SECTION_DEFAULTS, options.injectedSection)
+    );
+
+    container.append(header, sections);
     shell.append(container);
     options.container.replaceChildren(shell);
 }
@@ -228,7 +303,9 @@ export function createDevTools(options: DevToolsOptions = {}): DevToolsControlle
                 title: options.title,
                 summary: options.summary,
                 tools,
-                isDev
+                isDev,
+                builtinSection: options.builtinSection,
+                injectedSection: options.injectedSection
             });
             return true;
         }
@@ -272,6 +349,7 @@ export function createConfigToolEntry(options: ConfigToolEntryOptions = {}): Dev
         description: options.description,
         devOnly: options.devOnly,
         hidden: options.hidden,
+        source: options.source ?? 'builtin',
         mount({ container }) {
             const handle = newConfigTool({
                 container,
@@ -294,7 +372,8 @@ export function createDesignWorkbookEntry(options: StaticRouteToolEntryOptions =
         path: options.path ?? '/dev/design',
         description: options.description,
         devOnly: options.devOnly ?? true,
-        hidden: options.hidden
+        hidden: options.hidden,
+        source: options.source ?? 'builtin'
     };
 }
 
@@ -308,6 +387,7 @@ export function createAssetWorkbenchEntry(options: StaticRouteToolEntryOptions =
         path: options.path ?? '/dev/assets',
         description: options.description,
         devOnly: options.devOnly ?? true,
-        hidden: options.hidden
+        hidden: options.hidden,
+        source: options.source ?? 'builtin'
     };
 }

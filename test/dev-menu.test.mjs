@@ -130,6 +130,19 @@ test('dev menu renders visible tools, filters devOnly in prod, and supports cust
     assert.equal(prodTools.matches('/'), false);
 
     assert.equal(await prodTools.mount(container, '/dev/'), true);
+    const sections = collectNodes(container, (node) => node.tagName === 'SECTION');
+    assert.equal(sections.length, 2);
+    assert.equal(sections[0].className, 'dev-menu__section dev-menu__section--builtin');
+    assert.equal(sections[1].className, 'dev-menu__section dev-menu__section--injected');
+    assert.deepEqual(
+        collectNodes(sections[0], (node) => node.tagName === 'A').map((link) => [link.textContent, link.href]),
+        [['配置工具', '/dev/config']]
+    );
+    assert.deepEqual(
+        collectNodes(sections[1], (node) => node.tagName === 'A').map((link) => [link.textContent, link.href]),
+        [['战斗模拟器', '/dev/sim']]
+    );
+
     const links = collectNodes(container, (node) => node.tagName === 'A');
     assert.deepEqual(links.map((link) => [link.textContent, link.href]), [
         ['配置工具', '/dev/config'],
@@ -144,6 +157,57 @@ test('dev menu renders visible tools, filters devOnly in prod, and supports cust
 
     assert.equal(await prodTools.mount(container, '/unknown'), false);
     assert.equal(simulatorDestroyed, 1);
+});
+
+test('dev menu places built-in tools on top and injected tools below regardless of registration order, and renders empty states', async (t) => {
+    const {
+        mountDevMenu,
+        createConfigToolEntry,
+        createAssetWorkbenchEntry
+    } = await loadDevMenuModule(t);
+
+    const dom = createDomStub();
+    t.after(() => dom.restore());
+
+    const container = dom.createContainer();
+    mountDevMenu({
+        container,
+        tools: [
+            { id: 'host-profiler', label: '性能采样', path: '/dev/profiler' },
+            createConfigToolEntry(),
+            createAssetWorkbenchEntry()
+        ],
+        builtinSection: { title: '内置模块', summary: '框架自带' },
+        injectedSection: { title: '业务扩展', emptyText: '无扩展' }
+    });
+
+    const sections = collectNodes(container, (node) => node.tagName === 'SECTION');
+    assert.equal(sections.length, 2);
+    assert.equal(collectNodes(sections[0], (node) => node.className === 'dev-menu__section-title')[0].textContent, '内置模块');
+    assert.equal(collectNodes(sections[0], (node) => node.className === 'count-pill')[0].textContent, '2');
+    assert.deepEqual(
+        collectNodes(sections[0], (node) => node.tagName === 'A').map((link) => link.textContent),
+        ['配置工具', '资产工作台']
+    );
+    assert.equal(collectNodes(sections[1], (node) => node.className === 'dev-menu__section-title')[0].textContent, '业务扩展');
+    assert.equal(collectNodes(sections[1], (node) => node.className === 'count-pill')[0].textContent, '1');
+    assert.deepEqual(
+        collectNodes(sections[1], (node) => node.tagName === 'A').map((link) => link.textContent),
+        ['性能采样']
+    );
+
+    const emptyContainer = dom.createContainer();
+    mountDevMenu({
+        container: emptyContainer,
+        tools: [createConfigToolEntry()],
+        injectedSection: { emptyText: '暂未注入' }
+    });
+    const emptySections = collectNodes(emptyContainer, (node) => node.tagName === 'SECTION');
+    assert.equal(collectNodes(emptySections[0], (node) => node.className === 'dev-menu__empty').length, 0);
+    assert.deepEqual(
+        collectNodes(emptySections[1], (node) => node.className === 'dev-menu__empty').map((node) => node.textContent),
+        ['暂未注入']
+    );
 });
 
 test('dev tools controller enables devOnly tools when isDev is true and replaces duplicate ids', async (t) => {

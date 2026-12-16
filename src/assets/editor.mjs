@@ -68,22 +68,111 @@ export async function readEditor(root, options = {}) {
     };
 }
 
-// Replace only color scalar ranges; comments, line endings and the rest of DESIGN.md stay byte-for-byte intact.
+const COLOR_KEY_RE = /^[a-zA-Z0-9]+(?:[._-][a-zA-Z0-9]+)*$/;
+
+// Surgically update, delete and add entries inside DESIGN.md's colors YAML mapping so comments, line endings and Markdown stay intact.
 function updateColors(design, colors, previous) {
     if (!colors || typeof colors !== 'object' || Array.isArray(colors)
-        || JSON.stringify(Object.keys(colors).sort()) !== JSON.stringify(Object.keys(previous).sort())
-        || Object.values(colors).some((value) => typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value))) {
-        throw fail('请保留全部配色名称，并填写六位十六进制色值，例如 #63BDE6。');
+        || Object.entries(colors).some(([key, value]) =>
+            typeof key !== 'string' || !COLOR_KEY_RE.test(key)
+            || typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value))) {
+        throw fail('请填写有效的配色名称，并使用六位十六进制色值，例如 #63BDE6。');
     }
     const match = design.match(/^(---\r?\n)([\s\S]*?)(\r?\n---)/);
-    const document = parseDocument(match[2]);
-    const edits = Object.entries(colors).filter(([key, value]) => value !== previous[key]).map(([key, value]) => {
-        const node = document.getIn(['colors', key], true);
-        if (!node?.range) throw fail(`无法定位配色：${key}`);
-        return { start: match[1].length + node.range[0], end: match[1].length + node.range[1], text: JSON.stringify(value) };
-    });
-    for (const edit of edits.sort((a, b) => b.start - a.start)) design = design.slice(0, edit.start) + edit.text + design.slice(edit.end);
-    return design;
+    if (!match) throw fail('DESIGN.md 缺少 YAML front-matter。');
+    const eol = design.includes('\r\n') ? '\r\n' : '\n';
+    let yamlBody = match[2];
+    const document = parseDocument(yamlBody);
+    const colorsMap = document.get('colors', true);
+    if (!colorsMap) throw fail('无法定位配色区块：colors');
+
+    const nextEntries = Object.entries(colors);
+    if (colorsMap.flow) {
+        const replacement = nextEntries.length === 0
+            ? '{}'
+            : colorsMap.items.length === 0
+                ? `${eol}${nextEntries.map(([k, v]) => `  ${k}: ${JSON.stringify(v)}`).join(eol)}`
+                : `{ ${nextEntries.map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(', ')} }`;
+        yamlBody = yamlBody.slice(0, colorsMap.range[0]) + replacement + yamlBody.slice(colorsMap.range[1]);
+        return design.slice(0, match[1].length) + yamlBody + design.slice(match[1].length + match[2].length);
+    }
+
+    const items = colorsMap.items ?? [];
+    const survivingPreviousKeys = new Set(items.map((item) => item.key?.value).filter((key) => key && Object.hasOwn(colors, key)));
+    const addedEntries = nextEntries.filter(([key]) => !Object.hasOwn(previous, key));
+
+    if (items.length > 0 && survivingPreviousKeys.size === 0) {
+        const firstLineStart = yamlBody.lastIndexOf('\n', items[0].key.range[0]) + 1;
+        const lastItem = items.at(-1);
+        const lastNl = yamlBody.indexOf('\n', lastItem.value.range[1]);
+        const lastLineEnd = lastNl >= 0 ? (yamlBody[lastNl - 1] === '\r' ? lastNl - 1 : lastNl) : yamlBody.length;
+        if (nextEntries.length === 0) {
+            const colorsPair = document.contents?.items?.find((pair) => pair.key?.value === 'colors');
+            const colonIndex = colorsPair ? yamlBody.indexOf(':', colorsPair.key.range[1]) : -1;
+            const replaceFrom = colonIndex >= 0 ? colonIndex + 1 : firstLineStart;
+            yamlBody = yamlBody.slice(0, replaceFrom) + ' {}' + yamlBody.slice(lastLineEnd);
+        } else {
+            const indent = yamlBody.slice(firstLineStart, items[0].key.range[0]) || '  ';
+            const block = addedEntries.map(([k, v]) => `${indent}${k}: ${JSON.stringify(v)}`).join(eol);
+            yamlBody = yamlBody.slice(0, firstLineStart) + block + yamlBody.slice(lastLineEnd);
+        }
+        return design.slice(0, match[1].length) + yamlBody + design.slice(match[1].length + match[2].length);
+    }
+
+    const firstLineStart = items.length ? yamlBody.lastIndexOf('\n', items[0].key.range[0]) + 1 : 0;
+    const indent = items.length ? (yamlBody.slice(firstLineStart, items[0].key.range[0]) || '  ') : '  ';
+
+    const edits = [];
+    for (const item of items) {
+        const key = item.key?.value;
+        if (!key) continue;
+        if (!Object.hasOwn(colors, key)) {
+            const lineStart = yamlBody.lastIndexOf('\n', item.key.range[0]) + 1;
+            const nextNl = yamlBody.indexOf('\n', item.value.range[1]);
+            if (nextNl >= 0) {
+                edits.push({ start: lineStart, end: nextNl + 1, text: '' });
+            } else {
+                const trimStart = lineStart > 0 ? lineStart - (yamlBody[lineStart - 2] === '\r' ? 2 : 1) : 0;
+                edits.push({ start: trimStart, end: yamlBody.length, text: '' });
+            }
+        } else if (colors[key] !== previous[key]) {
+            edits.push({ start: item.value.range[0], end: item.value.range[1], text: JSON.stringify(colors[key]) });
+        }
+    }
+    for (const edit of edits.sort((a, b) => b.start - a.start)) {
+        yamlBody = yamlBody.slice(0, edit.start) + edit.text + yamlBody.slice(edit.end);
+    }
+
+    if (addedEntries.length > 0) {
+        const updatedDoc = parseDocument(yamlBody);
+        const updatedMap = updatedDoc.get('colors', true);
+        const updatedItems = updatedMap?.items ?? [];
+        const addedLines = addedEntries.map(([k, v]) => `${indent}${k}: ${JSON.stringify(v)}`).join(eol);
+        if (updatedItems.length > 0) {
+            const lastItem = updatedItems.at(-1);
+            const nextNl = yamlBody.indexOf('\n', lastItem.value.range[1]);
+            const insertAt = nextNl >= 0 ? (yamlBody[nextNl - 1] === '\r' ? nextNl - 1 : nextNl) : yamlBody.length;
+            yamlBody = yamlBody.slice(0, insertAt) + eol + addedLines + yamlBody.slice(insertAt);
+        } else {
+            const colorsPair = updatedDoc.contents?.items?.find((pair) => pair.key?.value === 'colors');
+            const colonIndex = colorsPair ? yamlBody.indexOf(':', colorsPair.key.range[1]) : -1;
+            const nextNl = colonIndex >= 0 ? yamlBody.indexOf('\n', colonIndex) : -1;
+            const insertAt = nextNl >= 0 ? (yamlBody[nextNl - 1] === '\r' ? nextNl - 1 : nextNl) : yamlBody.length;
+            yamlBody = yamlBody.slice(0, insertAt) + eol + addedLines + yamlBody.slice(insertAt);
+        }
+    }
+
+    return design.slice(0, match[1].length) + yamlBody + design.slice(match[1].length + match[2].length);
+}
+
+function validateReorderIds(currentIds, requestedIds, label) {
+    if (!Array.isArray(requestedIds) || requestedIds.length !== currentIds.length || new Set(requestedIds).size !== currentIds.length) {
+        throw fail(`${label}排序列表与当前清单不一致，请重新加载。`, 409);
+    }
+    const currentSet = new Set(currentIds);
+    if (requestedIds.some((id) => typeof id !== 'string' || !currentSet.has(id))) {
+        throw fail(`${label}排序包含未知条目，请重新加载。`, 409);
+    }
 }
 
 export async function saveEditor(root, request, options = {}) {
@@ -111,11 +200,44 @@ export async function saveEditor(root, request, options = {}) {
             if (index < 0) throw fail('资产已不存在，请重新加载。', 409);
             catalog.assets.splice(index, 1);
         } else if (request.action === 'save-profile') {
-            if (!Object.hasOwn(catalog.profiles, request.id)) throw fail('未定义的资产类别。');
-            const profile = request.profile;
-            if (!profile || Object.keys(profile).some((key) => !['style', 'prompt', 'canvas', 'exports', 'background', 'label'].includes(key))) throw fail('类别包含不支持的字段。');
-            if (profile.style !== catalog.profiles[request.id].style) throw fail('风格母版分组不可修改。');
-            catalog.profiles[request.id] = profile;
+            const rawProfile = request.profile;
+            if (!rawProfile || typeof rawProfile !== 'object' || Array.isArray(rawProfile)) throw fail('缺少风格规格内容。');
+            if (Object.keys(rawProfile).some((key) => !['style', 'prompt', 'canvas', 'exports', 'background', 'label'].includes(key))) {
+                throw fail('类别包含不支持的字段。');
+            }
+            const isCreate = request.originalId === null;
+            if (isCreate) {
+                const newId = typeof request.id === 'string' ? request.id.trim() : '';
+                if (!newId) throw fail('请填写风格规格 ID。');
+                if (Object.hasOwn(catalog.profiles, newId)) throw fail(`重复风格规格：${newId}`);
+                const styleGroup = typeof rawProfile.style === 'string' && rawProfile.style.trim() ? rawProfile.style.trim() : newId;
+                const nextProfile = { ...rawProfile, style: styleGroup };
+                if (nextProfile.label !== undefined) nextProfile.label = String(nextProfile.label).trim();
+                catalog.profiles[newId] = nextProfile;
+            } else {
+                const targetId = request.originalId ?? request.id;
+                if (!Object.hasOwn(catalog.profiles, targetId)) throw fail('未定义的资产类别。');
+                if (request.id != null && request.id !== targetId) throw fail('已有风格规格的 ID 不可修改；请新增条目以保留历史关联。');
+                const existing = catalog.profiles[targetId];
+                const styleGroup = rawProfile.style ?? existing.style;
+                if (styleGroup !== existing.style) throw fail('风格母版分组不可修改。');
+                const nextProfile = { ...rawProfile, style: styleGroup };
+                if (nextProfile.label !== undefined) nextProfile.label = String(nextProfile.label).trim();
+                catalog.profiles[targetId] = nextProfile;
+            }
+        } else if (request.action === 'remove-profile') {
+            const targetId = request.id;
+            if (!Object.hasOwn(catalog.profiles, targetId)) throw fail('风格规格已不存在，请重新加载。', 409);
+            const referencingCount = catalog.assets.filter((asset) => asset.profile === targetId).length;
+            if (referencingCount > 0) throw fail(`该风格规格仍被 ${referencingCount} 件资产引用，无法删除。`, 409);
+            delete catalog.profiles[targetId];
+        } else if (request.action === 'reorder-assets') {
+            validateReorderIds(catalog.assets.map((entry) => entry.id), request.ids, '资产');
+            const byId = new Map(catalog.assets.map((entry) => [entry.id, entry]));
+            catalog.assets = request.ids.map((id) => byId.get(id));
+        } else if (request.action === 'reorder-profiles') {
+            validateReorderIds(Object.keys(catalog.profiles), request.ids, '风格规格');
+            catalog.profiles = Object.fromEntries(request.ids.map((id) => [id, catalog.profiles[id]]));
         } else if (request.action === 'save-colors') {
             design = updateColors(design, request.colors, await validateProject(root, catalog, design));
         } else throw fail('不支持的编辑操作。');

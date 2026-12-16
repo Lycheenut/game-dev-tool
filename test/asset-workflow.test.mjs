@@ -765,17 +765,35 @@ test('brief export: renders valid DOCX and multi-page PDF with embedded other-as
         asset: { id: 'ui.first', name: '测试 <面板> & "引号"', brief: '主面板描述\n第二行要求', format: 'svg' },
         stage: 'explore',
         referenceImages: [],
+        selectedColors: [],
         correction: '不应出现在无参考图的导出中'
-    });
+    }, { profileLabels: { ui: '界面面板' } });
     assert.equal(docNoRefs.correction, '');
     assert.equal(docNoRefs.references.length, 0);
+    assert.deepEqual(docNoRefs.colors, {});
 
     const docxNoRefs = await renderBriefDocx(docNoRefs);
     const noRefZip = parseZipEntries(docxNoRefs);
     const noRefXml = noRefZip.get('word/document.xml').toString('utf8');
     assert.ok(noRefXml.includes('测试 &lt;面板&gt; &amp; &quot;引号&quot;'));
+    assert.ok(noRefXml.includes('界面面板'));
+    assert.equal(noRefXml.includes('界面面板 (ui)'), false);
+    assert.equal(noRefXml.includes('项目配色参考'), false);
+    assert.equal(noRefXml.includes('63BDE6'), false);
     assert.equal(noRefXml.includes('本次修改要求'), false);
     assert.equal(noRefXml.includes('不应出现在无参考图的导出中'), false);
+    const pdfNoColors = await renderBriefPdf(docNoRefs);
+    assert.ok(pdfNoColors.toString('latin1').startsWith('%PDF-1.4'));
+
+    const docSelectedColor = await buildBriefDocument(root, {
+        assetId: 'ui.first',
+        selectedColors: ['border']
+    }, { profileLabels: { ui: '界面面板' } });
+    assert.deepEqual(docSelectedColor.colors, { border: '#315F6D' });
+    const docxSelectedColorXml = parseZipEntries(await renderBriefDocx(docSelectedColor)).get('word/document.xml').toString('utf8');
+    assert.ok(docxSelectedColorXml.includes('项目配色参考'));
+    assert.ok(docxSelectedColorXml.includes('315F6D'));
+    assert.equal(docxSelectedColorXml.includes('63BDE6'), false);
 
     const docWithRefs = await buildBriefDocument(root, {
         assetId: 'ui.first',
@@ -916,6 +934,17 @@ test('two-step UI: exposes step tabs, multi-ref controls with other-asset candid
     assert.equal(textOnlyMatch[0].includes('参考图'), false);
     assert.equal(textOnlyMatch[0].includes('本次只修改'), false);
     assert.equal(textOnlyMatch[0].includes('correction'), false);
+    assert.equal(textOnlyMatch[0].includes('主色参考'), false);
+    assert.ok(textOnlyMatch[0].includes('profileLabel'));
+    assert.ok(textOnlyMatch[0].includes('selectedTokens'));
+
+    assert.ok(workflowJs.includes('colorsExpanded: false'));
+    assert.ok(workflowJs.includes('id="brief-colors-section"'));
+    assert.ok(workflowJs.includes('id="toggle-colors-expand"'));
+    assert.ok(workflowJs.includes('id="colors-all-on"'));
+    assert.ok(workflowJs.includes('id="colors-all-off"'));
+    assert.ok(workflowJs.includes('data-toggle-color='));
+    assert.ok(workflowJs.includes('selectedColors: getSelectedColorTokens(draft, colors)'));
 });
 
 test('staged previews & mixed batch commit: stages multiple generated previews, discards one, atomically rejects bad batch, and commits mixed generated + external candidates', async (t) => {

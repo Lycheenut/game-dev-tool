@@ -496,9 +496,9 @@ test('Custom CLI generator: minimal config, default collection, batch, archive a
     await assert.rejects(runCli(root, third.id, { clis: [badGenerator] }), /文件路径/);
 });
 
-test('buildAssetPrompt: formats web-ready image and SVG prompts with references and corrections', () => {
-    const profile = { style: 'skills', canvas: [1024, 576], exports: [64], background: 'transparent', prompt: '手绘水彩' };
-    const asset = { id: 'a.1', profile: 'skill', format: 'image', brief: '一只蓝色小猫' };
+test('buildAssetPrompt: uses profile label, omits unselected colors, and formats references and corrections', () => {
+    const profile = { style: 'skills', label: '技能插图', canvas: [1024, 576], exports: [64], background: 'transparent', prompt: '手绘水彩' };
+    const asset = { id: 'a.1', profile: 'character-still', format: 'image', brief: '一只蓝色小猫' };
     const colors = { primary: '#63BDE6', secondary: '#72D6B7', surface: '#F8FDFF' };
     const imagePrompt = buildAssetPrompt({
         asset,
@@ -510,14 +510,30 @@ test('buildAssetPrompt: formats web-ready image and SVG prompts with references 
         correction: '耳朵再大一点',
         includeFormatRules: true
     });
+    assert.match(imagePrompt, /用途：技能插图 资产/);
+    assert.equal(imagePrompt.includes('character-still'), false);
+    assert.equal(imagePrompt.includes('主色参考'), false);
+    assert.equal(imagePrompt.includes('#63BDE6'), false);
     assert.match(imagePrompt, /1024x576/);
     assert.match(imagePrompt, /参考图 1：要修改的原图/);
     assert.match(imagePrompt, /参考图 2：仅作为风格与材质参考/);
     assert.match(imagePrompt, /本次只修改：耳朵再大一点/);
     assert.equal(imagePrompt.includes('<svg>'), false);
 
-    const svgPrompt = buildAssetPrompt({ asset, profile, colors, format: 'svg', includeFormatRules: true });
-    assert.match(svgPrompt, /<svg>/);
+    const coloredPrompt = buildAssetPrompt({
+        asset,
+        profile: { ...profile, label: undefined },
+        profileLabel: '角色立绘',
+        colors,
+        selectedColors: ['secondary'],
+        format: 'svg',
+        includeFormatRules: true
+    });
+    assert.match(coloredPrompt, /用途：角色立绘 资产/);
+    assert.equal(coloredPrompt.includes('character-still'), false);
+    assert.match(coloredPrompt, /配色参考：secondary \(#72D6B7\)/);
+    assert.equal(coloredPrompt.includes('#63BDE6'), false);
+    assert.match(coloredPrompt, /<svg>/);
 });
 
 test('Dreamina Canvas adapter: ratio mapping, model selection, i2i uploads, recovery and credit confirmation', async (t) => {

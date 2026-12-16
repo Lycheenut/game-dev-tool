@@ -83,6 +83,7 @@ try {
         console.log(buildAssetPrompt({
             asset,
             profile,
+            profileLabel: profile.label ?? assetOptions.profileLabels?.[asset.profile] ?? asset.profile,
             colors: project.colors,
             stage,
             format,

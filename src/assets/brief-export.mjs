@@ -86,7 +86,18 @@ export async function buildBriefDocument(root, payload = {}, options = {}) {
     }
 
     const stage = payload?.stage === 'explore' ? 'explore' : 'production';
-    const profileLabel = profile.label ?? opts.profileLabels[asset.profile] ?? asset.profile;
+    const profileLabel = (typeof profile.label === 'string' && profile.label.trim())
+        ? profile.label.trim()
+        : (typeof opts.profileLabels[asset.profile] === 'string' && opts.profileLabels[asset.profile].trim()
+            ? opts.profileLabels[asset.profile].trim()
+            : asset.profile);
+
+    if (payload?.selectedColors !== undefined && !Array.isArray(payload.selectedColors)) {
+        throw fail('配色选择列表格式无效。', 400);
+    }
+    const colors = Array.isArray(payload?.selectedColors)
+        ? Object.fromEntries(Object.entries(project.colors).filter(([token]) => payload.selectedColors.includes(token)))
+        : project.colors;
 
     const rawRefs = payload?.referenceImages === undefined ? [] : payload.referenceImages;
     if (!Array.isArray(rawRefs)) throw fail('参考原图列表格式无效。', 400);
@@ -141,7 +152,7 @@ export async function buildBriefDocument(root, payload = {}, options = {}) {
         profile,
         profileLabel,
         canvas,
-        colors: project.colors,
+        colors,
         stage,
         format,
         deliveryRules,
@@ -294,7 +305,7 @@ export async function renderBriefDocx(doc) {
     const metaRows = [
         ['资产名称', doc.asset.name],
         ['资产 ID', doc.asset.id],
-        ['资产类别', `${doc.profileLabel} (${doc.asset.profile})`],
+        ['资产类别', doc.profileLabel],
         ['图像类型', FORMAT_LABELS[doc.format] ?? doc.format],
         ['用途', STAGE_LABELS[doc.stage] ?? doc.stage],
         ['画布尺寸', `${doc.canvas[0]} × ${doc.canvas[1]} px`],
@@ -308,16 +319,19 @@ export async function renderBriefDocx(doc) {
         [2300, 6700]
     );
 
-    const colorTableXml = docxTable(
-        [
-            `<w:tr>${docxCell(docxParagraph(docxRun('色块', { bold: true, sizeHalfPt: 19, color: '334155' }), { spaceAfter: 0 }), { widthDxa: 1400, fill: 'F3F6FA' })}${docxCell(docxParagraph(docxRun('配色名称', { bold: true, sizeHalfPt: 19, color: '334155' }), { spaceAfter: 0 }), { widthDxa: 4200, fill: 'F3F6FA' })}${docxCell(docxParagraph(docxRun('色值', { bold: true, sizeHalfPt: 19, color: '334155' }), { spaceAfter: 0 }), { widthDxa: 3400, fill: 'F3F6FA' })}</w:tr>`,
-            ...Object.entries(doc.colors).map(([token, hex]) => {
-                const hexClean = String(hex).replace('#', '').toUpperCase();
-                return `<w:tr>${docxCell(docxParagraph(docxRun(' ', { sizeHalfPt: 19 }), { spaceAfter: 0 }), { widthDxa: 1400, fill: hexClean })}${docxCell(docxParagraph(docxRun(token, { sizeHalfPt: 20 }), { spaceAfter: 0 }), { widthDxa: 4200 })}${docxCell(docxParagraph(docxRun(hex, { sizeHalfPt: 20, fontAscii: 'Consolas' }), { spaceAfter: 0 }), { widthDxa: 3400 })}</w:tr>`;
-            })
-        ].join(''),
-        [1400, 4200, 3400]
-    );
+    const colorEntries = Object.entries(doc.colors);
+    const colorSectionXml = colorEntries.length
+        ? `${docxHeading('项目配色参考')}${docxTable(
+            [
+                `<w:tr>${docxCell(docxParagraph(docxRun('色块', { bold: true, sizeHalfPt: 19, color: '334155' }), { spaceAfter: 0 }), { widthDxa: 1400, fill: 'F3F6FA' })}${docxCell(docxParagraph(docxRun('配色名称', { bold: true, sizeHalfPt: 19, color: '334155' }), { spaceAfter: 0 }), { widthDxa: 4200, fill: 'F3F6FA' })}${docxCell(docxParagraph(docxRun('色值', { bold: true, sizeHalfPt: 19, color: '334155' }), { spaceAfter: 0 }), { widthDxa: 3400, fill: 'F3F6FA' })}</w:tr>`,
+                ...colorEntries.map(([token, hex]) => {
+                    const hexClean = String(hex).replace('#', '').toUpperCase();
+                    return `<w:tr>${docxCell(docxParagraph(docxRun(' ', { sizeHalfPt: 19 }), { spaceAfter: 0 }), { widthDxa: 1400, fill: hexClean })}${docxCell(docxParagraph(docxRun(token, { sizeHalfPt: 20 }), { spaceAfter: 0 }), { widthDxa: 4200 })}${docxCell(docxParagraph(docxRun(hex, { sizeHalfPt: 20, fontAscii: 'Consolas' }), { spaceAfter: 0 }), { widthDxa: 3400 })}</w:tr>`;
+                })
+            ].join(''),
+            [1400, 4200, 3400]
+        )}`
+        : '';
 
     const imageRels = doc.references.map((ref, idx) => ({
         rId: `rId${idx + 2}`,
@@ -349,8 +363,7 @@ export async function renderBriefDocx(doc) {
     ${docxMultilineParagraphs(doc.asset.brief)}
     ${docxHeading('共同风格描述')}
     ${docxMultilineParagraphs(doc.profile.prompt)}
-    ${docxHeading('项目配色参考')}
-    ${colorTableXml}
+    ${colorSectionXml}
     ${docxHeading('交付规范')}
     ${doc.deliveryRules.map((rule) => docxParagraph(docxRun(`• ${rule}`, { sizeHalfPt: 20 }), { spaceAfter: 60 })).join('')}
     ${docxHeading('参考图像')}
@@ -566,7 +579,7 @@ export async function renderBriefPdf(doc) {
     const metaRows = [
         ['资产名称', doc.asset.name],
         ['资产 ID', doc.asset.id],
-        ['资产类别', `${doc.profileLabel} (${doc.asset.profile})`],
+        ['资产类别', doc.profileLabel],
         ['图像类型', FORMAT_LABELS[doc.format] ?? doc.format],
         ['用途', STAGE_LABELS[doc.stage] ?? doc.stage],
         ['画布尺寸', `${doc.canvas[0]} × ${doc.canvas[1]} px`],
@@ -604,33 +617,35 @@ export async function renderBriefPdf(doc) {
     await addTextParagraph(doc.profile.prompt);
     y += 12;
 
-    await addSectionHeading('项目配色参考', 76);
     const colorEntries = Object.entries(doc.colors);
-    const swatchCardW = (CONTENT_W - 24) / 2;
-    for (let i = 0; i < colorEntries.length; i += 2) {
-        const pair = colorEntries.slice(i, i + 2);
-        const cardH = 58;
-        ensureSpace(cardH + 10);
-        for (let col = 0; col < pair.length; col++) {
-            const [token, hex] = pair[col];
-            const cardX = MARGIN_X + col * (swatchCardW + 24);
-            const cardBg = Buffer.from(
-                `<svg xmlns="http://www.w3.org/2000/svg" width="${swatchCardW}" height="${cardH}">
-                    <rect x="0.5" y="0.5" width="${swatchCardW - 1}" height="${cardH - 1}" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
-                    <rect x="12" y="11" width="36" height="36" rx="6" fill="${escapeXml(hex)}" stroke="#CBD5E1"/>
-                </svg>`
-            );
-            const labelImg = await renderTextImage(
-                `<span foreground="#0F172A"><b>${escapePango(token)}</b></span>\n<span foreground="#64748B">${escapePango(hex)}</span>`,
-                swatchCardW - 72,
-                'sans 9.5'
-            );
-            pushLayer(cardBg, cardX, y);
-            pushLayer(labelImg.buffer, cardX + 60, y + Math.max(8, (cardH - labelImg.height) / 2));
+    if (colorEntries.length > 0) {
+        await addSectionHeading('项目配色参考', 76);
+        const swatchCardW = (CONTENT_W - 24) / 2;
+        for (let i = 0; i < colorEntries.length; i += 2) {
+            const pair = colorEntries.slice(i, i + 2);
+            const cardH = 58;
+            ensureSpace(cardH + 10);
+            for (let col = 0; col < pair.length; col++) {
+                const [token, hex] = pair[col];
+                const cardX = MARGIN_X + col * (swatchCardW + 24);
+                const cardBg = Buffer.from(
+                    `<svg xmlns="http://www.w3.org/2000/svg" width="${swatchCardW}" height="${cardH}">
+                        <rect x="0.5" y="0.5" width="${swatchCardW - 1}" height="${cardH - 1}" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+                        <rect x="12" y="11" width="36" height="36" rx="6" fill="${escapeXml(hex)}" stroke="#CBD5E1"/>
+                    </svg>`
+                );
+                const labelImg = await renderTextImage(
+                    `<span foreground="#0F172A"><b>${escapePango(token)}</b></span>\n<span foreground="#64748B">${escapePango(hex)}</span>`,
+                    swatchCardW - 72,
+                    'sans 9.5'
+                );
+                pushLayer(cardBg, cardX, y);
+                pushLayer(labelImg.buffer, cardX + 60, y + Math.max(8, (cardH - labelImg.height) / 2));
+            }
+            y += cardH + 10;
         }
-        y += cardH + 10;
+        y += 14;
     }
-    y += 14;
 
     await addSectionHeading('交付规范');
     for (const rule of doc.deliveryRules) {

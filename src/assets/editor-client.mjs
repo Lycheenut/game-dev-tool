@@ -12,7 +12,51 @@ let inspectorTab = 'step1';
 let data, dirty = false, busy = false;
 let stateFilter = 'all';
 
-const labelFor = (profileId) => data?.catalog?.profiles?.[profileId]?.label ?? data?.config?.profileLabels?.[profileId] ?? profileId;
+const labelFor = (profileId) => {
+    const label = data?.catalog?.profiles?.[profileId]?.label;
+    if (typeof label === 'string' && label.trim()) return label.trim();
+    const configured = data?.config?.profileLabels?.[profileId];
+    if (typeof configured === 'string' && configured.trim()) return configured.trim();
+    return profileId;
+};
+
+function gcd(a, b) {
+    let x = Math.abs(a);
+    let y = Math.abs(b);
+    while (y) {
+        const t = x % y;
+        x = y;
+        y = t;
+    }
+    return x || 1;
+}
+
+function formatAspectRatio(width, height) {
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) return '—';
+    const divisor = gcd(width, height);
+    const rw = width / divisor;
+    const rh = height / divisor;
+    return rw > 32 || rh > 32 ? `${rw}:${rh} (≈${(width / height).toFixed(2)}:1)` : `${rw}:${rh}`;
+}
+
+function formatExportDimensions(canvasWidth, canvasHeight, edge) {
+    if (!Number.isInteger(canvasWidth) || !Number.isInteger(canvasHeight)
+        || canvasWidth < 16 || canvasWidth > 3840 || canvasHeight < 16 || canvasHeight > 3840
+        || !Number.isInteger(edge) || edge < 16 || edge > 3840) {
+        return '—';
+    }
+    const ratio = edge / Math.max(canvasWidth, canvasHeight);
+    return `${Math.round(canvasWidth * ratio)}×${Math.round(canvasHeight * ratio)}`;
+}
+
+function syncCategoryOptions() {
+    const selectEl = $('#category');
+    if (!selectEl || !data) return;
+    const prev = selectEl.value || 'all';
+    selectEl.innerHTML = '<option value="all">全部类别</option>'
+        + options(Object.fromEntries(Object.keys(data.catalog.profiles).map((key) => [key, labelFor(key)])));
+    selectEl.value = prev === 'all' || Object.hasOwn(data.catalog.profiles, prev) ? prev : 'all';
+}
 
 function confirmDialog(title, message, acceptLabel = '确认', { cancelLabel = '取消', danger = false } = {}) {
     return new Promise((resolve) => {
@@ -174,7 +218,7 @@ async function load() {
         if (!response.ok) throw new Error(result.error);
         data = result;
         syncDirtyState(false);
-        $('#category').innerHTML = '<option value="all">全部类别</option>' + options(Object.fromEntries(Object.keys(data.catalog.profiles).map((key) => [key, labelFor(key)])));
+        syncCategoryOptions();
         await workflow.refresh(true);
         render();
         status('就绪');
@@ -195,12 +239,49 @@ async function save(change) {
         syncDirtyState(false);
         if (change.action === 'save-asset') selected = change.asset.id;
         if (change.action === 'remove-asset') selected = null;
+        if (change.action === 'save-profile') selected = change.id;
+        if (change.action === 'remove-profile') selected = Object.keys(data.catalog.profiles)[0] ?? '__new__';
+        syncCategoryOptions();
         await workflow.refresh(true);
         render();
-        status(change.action === 'remove-asset' ? '已移除' : '已保存', 'success');
+        const removed = change.action === 'remove-asset' || change.action === 'remove-profile';
+        status(removed ? '已删除' : '已保存', 'success');
         return true;
     } catch (error) { status(error.message, 'error'); return false; }
     finally { busy = false; const fs = $('#form fieldset'); if (fs) fs.disabled = false; }
+}
+
+function mergeReorderedIds(fullIds, visibleOrderedIds) {
+    const visibleSet = new Set(visibleOrderedIds);
+    let cursor = 0;
+    return fullIds.map((id) => (visibleSet.has(id) ? visibleOrderedIds[cursor++] : id));
+}
+
+async function saveReorder(kind, ids) {
+    if (busy || workflow.busy) return;
+    busy = true;
+    const prevStatus = $('#status')?.textContent;
+    status('保存排序…');
+    try {
+        const action = kind === 'assets' ? 'reorder-assets' : 'reorder-profiles';
+        const response = await fetch(`${basePath}/api/editor`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ revision: data.revision, action, ids })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error);
+        data = result;
+        syncCategoryOptions();
+        await workflow.refresh(true);
+        renderList();
+        status(dirty ? prevStatus : '排序已保存', dirty ? 'dirty' : 'success');
+    } catch (error) {
+        renderList();
+        status(error.message, 'error');
+    } finally {
+        busy = false;
+    }
 }
 
 async function select(nextTab, id) {
@@ -209,7 +290,10 @@ async function select(nextTab, id) {
     selected = id;
     syncDirtyState(false);
     render();
-    if (tab === 'profiles') $('#form [name=prompt]')?.focus();
+    if (tab === 'profiles') {
+        const target = selected === '__new__' ? $('#form [name=id]') : $('#form [name=label]');
+        target?.focus();
+    }
     if (!dirty) status('就绪');
 }
 
@@ -264,8 +348,23 @@ function renderHeading() {
     });
 }
 
+function renderAssetListItem(entry, { isCurrent = false, dataAttr = 'data-id', draggable = false } = {}) {
+    const thumbJob = workflow.jobsFor(entry.id).find((job) => job.preview);
+    const stateKey = workflow.stateFor(entry.id)?.state ?? 'ready';
+    const stateText = stateLabels[stateKey] ?? '待生成';
+    return `<button class="object-item" type="button" ${dataAttr}="${escape(entry.id)}" aria-current="${isCurrent}"${draggable ? ' draggable="true"' : ''}>
+        ${draggable ? '<span class="object-item__drag" aria-hidden="true" title="上下拖动排序">⋮⋮</span>' : ''}
+        <span class="object-item__thumb">${thumbJob ? `<img src="${escape(thumbJob.preview)}" alt="" draggable="false">` : '<span class="object-item__placeholder"></span>'}</span>
+        <span class="object-item__body">
+            <strong class="object-item__name">${escape(entry.name)}</strong>
+            <small class="object-item__meta"><span class="state-dot state-dot--${escape(stateKey)}"></span>${escape(stateText)} · ${escape(entry.id)}</small>
+        </span>
+    </button>`;
+}
+
 function renderList() {
     $('#asset-tools').hidden = tab !== 'assets';
+    $('#profile-tools').hidden = tab !== 'profiles';
     if (tab === 'colors') {
         $('#list').innerHTML = '';
         return;
@@ -278,18 +377,7 @@ function renderList() {
             && (category === 'all' || asset.profile === category)
             && `${asset.id} ${asset.name}`.toLowerCase().includes(query)
         );
-        $('#list').innerHTML = entries.map((entry) => {
-            const thumbJob = workflow.jobsFor(entry.id).find((job) => job.preview);
-            const stateKey = workflow.stateFor(entry.id)?.state ?? 'ready';
-            const stateText = stateLabels[stateKey] ?? '待生成';
-            return `<button class="object-item" type="button" data-id="${escape(entry.id)}" aria-current="${entry.id === selected}">
-                <span class="object-item__thumb">${thumbJob ? `<img src="${escape(thumbJob.preview)}" alt="">` : '<span class="object-item__placeholder"></span>'}</span>
-                <span class="object-item__body">
-                    <strong class="object-item__name">${escape(entry.name)}</strong>
-                    <small class="object-item__meta"><span class="state-dot state-dot--${escape(stateKey)}"></span>${escape(stateText)} · ${escape(entry.id)}</small>
-                </span>
-            </button>`;
-        }).join('') || '<p class="empty">没有匹配的资产。</p>';
+        $('#list').innerHTML = entries.map((entry) => renderAssetListItem(entry, { isCurrent: entry.id === selected, draggable: true })).join('') || '<p class="empty">没有匹配的资产。</p>';
     } else {
         const entries = Object.entries(data.catalog.profiles).map(([id, profile]) => ({
             id,
@@ -297,12 +385,13 @@ function renderList() {
             meta: `${profile.canvas.join('×')} px · ${data.catalog.assets.filter((a) => a.profile === id).length} 项`
         }));
         $('#list').innerHTML = entries.map((entry) => `
-            <button class="object-item object-item--compact" type="button" data-id="${escape(entry.id)}" aria-current="${entry.id === selected}">
+            <button class="object-item object-item--compact" type="button" data-id="${escape(entry.id)}" aria-current="${entry.id === selected}" draggable="true">
+                <span class="object-item__drag" aria-hidden="true" title="上下拖动排序">⋮⋮</span>
                 <span class="object-item__body">
                     <strong class="object-item__name">${escape(entry.name)}</strong>
                     <small class="object-item__meta">${escape(entry.meta)}</small>
                 </span>
-            </button>`).join('') || '<p class="empty">暂无类别。</p>';
+            </button>`).join('') || '<p class="empty">暂无风格规格。</p>';
     }
     $('#list').querySelectorAll('button').forEach((btn) => btn.addEventListener('click', () => {
         select(tab, btn.dataset.id);
@@ -350,7 +439,7 @@ function assetForm(asset, existing) {
                         <label class="dev-field">设计来源<select class="setup-field__input" name="source">${options(Object.fromEntries(data.sources.map((entry) => [entry.file, entry.file])), asset.source)}</select></label>
                         <label class="dev-field">来源章节（可选）<input class="setup-field__input" name="heading" list="headings" value="${escape(asset.heading)}" placeholder="对应文档标题"><datalist id="headings"></datalist></label>
                         <label class="dev-field check wide"><input name="customCanvas" type="checkbox" ${asset.canvas ? 'checked' : ''}>为这件资产单独设置画布尺寸</label>
-                        <div class="wide" id="custom-canvas">${dimensions('canvas', asset.canvas ?? profile.canvas)}</div>
+                        <div class="wide" id="custom-canvas">${dimensions('canvas', asset.canvas ?? profile?.canvas ?? [512, 512])}</div>
                     </div>
                 </section>
             </div>
@@ -374,50 +463,110 @@ function assetForm(asset, existing) {
     </div>`;
 }
 
-function profileForm(id, profile) {
-    const linkedAssets = data.catalog.assets.filter((asset) => asset.profile === id);
+function renderExportRow(edge, canvasWidth, canvasHeight, canRemove) {
+    return `<div class="profile-export-row">
+        <input class="setup-field__input profile-export-row__input" name="exportEdge" type="number" min="16" max="3840" step="1" required value="${edge === '' ? '' : escape(edge)}" placeholder="如 64" aria-label="导出长边尺寸（px）">
+        <span class="profile-export-row__dims" title="自动计算的导出宽高（px）">${escape(formatExportDimensions(canvasWidth, canvasHeight, Number(edge)))}</span>
+        <button type="button" class="button button--ghost button--sm profile-export-row__remove" data-remove-export ${canRemove ? '' : 'disabled'} title="${canRemove ? '删除此尺寸' : '至少保留一项导出尺寸'}">删除</button>
+    </div>`;
+}
+
+function profileForm(id, profile, existing) {
+    const linkedAssets = existing ? data.catalog.assets.filter((asset) => asset.profile === id) : [];
+    const nameValue = existing ? (profile.label ?? labelFor(id)) : (profile.label ?? '');
+    const [canvasW, canvasH] = profile.canvas;
     return `
-    <div class="editor-page-head">
-        <p class="kicker">共同风格与规格 / ${escape(id)}</p>
-        <h2>${escape(labelFor(id))}</h2>
-        <p class="help">应用于 ${linkedAssets.length} 件资产</p>
-    </div>
-    <form id="form" class="inspector-form">
-        <fieldset class="inspector-form__body">
-            <div class="fields">
-                <label class="dev-field wide">共同风格描述<textarea class="setup-field__input" name="prompt" required rows="7">${escape(profile.prompt)}</textarea></label>
-                <div class="wide">${dimensions('canvas', profile.canvas)}</div>
-                <label class="dev-field">背景<select class="setup-field__input" name="background">${options({ transparent: '透明背景', opaque: '完整不透明背景' }, profile.background)}</select></label>
-                <label class="dev-field">导出长边尺寸（px）<input class="setup-field__input" name="exports" required value="${escape(profile.exports.join(', '))}" placeholder="32, 48, 64, 96"></label>
-                ${linkedAssets.length ? `<div class="wide linked-assets"><span class="setup-field__label">使用此风格的资产（${linkedAssets.length}）</span><div class="chip-list">${linkedAssets.map((a) => `<button type="button" class="filter-chip" data-jump-asset="${escape(a.id)}">${escape(a.name)}</button>`).join('')}</div></div>` : ''}
+    <div class="profile-layout">
+        <div class="profile-basic-pane">
+            <div class="editor-page-head profile-page-head">
+                <div>
+                    <p class="kicker">共同风格与规格${existing ? ` / ${escape(id)}` : ' / 新增'}</p>
+                    <h2>${existing ? escape(labelFor(id)) : '新建风格规格'}</h2>
+                    <p class="help">${existing ? `应用于 ${linkedAssets.length} 件资产` : '设置名称、风格描述、背景、画布与导出尺寸'}</p>
+                </div>
+                ${existing ? `<button type="button" id="remove-profile" class="button button--danger button--sm" ${linkedAssets.length > 0 ? `disabled title="仍有 ${linkedAssets.length} 件资产使用此风格规格，不可删除"` : ''}>删除</button>` : ''}
             </div>
-        </fieldset>
-        ${actions('保存风格与规格')}
-    </form>`;
+            <form id="form" class="inspector-form">
+                <fieldset class="inspector-form__body">
+                    <div class="fields">
+                        ${existing
+                            ? `<input type="hidden" name="id" value="${escape(id)}"><label class="dev-field wide">名称<input class="setup-field__input" name="label" required value="${escape(nameValue)}" placeholder="如 角色立绘"></label>`
+                            : `<label class="dev-field">风格规格 ID<input class="setup-field__input" name="id" required pattern="[a-z0-9]+([.\\-][a-z0-9]+)*" value="" placeholder="如 character-still" title="小写字母、数字或连字符"></label><label class="dev-field">名称<input class="setup-field__input" name="label" required value="${escape(nameValue)}" placeholder="如 角色立绘"></label>`}
+                        <label class="dev-field wide">共同风格描述<textarea class="setup-field__input" name="prompt" required rows="6" placeholder="描述此类资产共同遵守的画风、构图与材质要求…">${escape(profile.prompt)}</textarea></label>
+                        <label class="dev-field wide">背景类型<select class="setup-field__input" name="background">${options({ transparent: '透明背景', opaque: '完整不透明背景' }, profile.background)}</select></label>
+                        <div class="wide profile-canvas-row">
+                            <label class="dev-field">宽度（px）<input class="setup-field__input" name="canvasWidth" type="number" min="16" max="3840" step="1" required value="${canvasW}"></label>
+                            <label class="dev-field">高度（px）<input class="setup-field__input" name="canvasHeight" type="number" min="16" max="3840" step="1" required value="${canvasH}"></label>
+                            <div class="dev-field">
+                                <span>宽高比</span>
+                                <div id="profile-aspect-ratio" class="profile-ratio-box">${escape(formatAspectRatio(canvasW, canvasH))}</div>
+                            </div>
+                        </div>
+                        <div class="wide profile-exports-section">
+                            <div class="profile-exports-head">
+                                <span class="profile-exports-label">导出长边尺寸（px）</span>
+                                <button type="button" id="add-export-edge" class="button button--secondary button--sm">＋ 添加尺寸</button>
+                            </div>
+                            <div id="profile-exports-list" class="profile-export-list">
+                                ${profile.exports.map((edge) => renderExportRow(edge, canvasW, canvasH, profile.exports.length > 1)).join('')}
+                            </div>
+                        </div>
+                    </div>
+                </fieldset>
+                ${actions(existing ? '保存风格与规格' : '创建风格规格', !existing)}
+            </form>
+        </div>
+        <aside class="profile-assets-pane" aria-label="使用此风格的资产">
+            <div class="profile-assets-pane__head">
+                <h3>使用此风格的资产</h3>
+                <span class="count-pill">${linkedAssets.length}</span>
+            </div>
+            <div class="profile-assets-pane__list object-list">
+                ${linkedAssets.length
+                    ? linkedAssets.map((a) => renderAssetListItem(a, { dataAttr: 'data-jump-asset' })).join('')
+                    : `<p class="empty">${existing ? '暂无资产使用此风格规格。' : '创建后可在「资产」页将资产关联到此风格规格。'}</p>`}
+            </div>
+        </aside>
+    </div>`;
+}
+
+function renderColorCard(key, value, index, isNew) {
+    return `
+    <div class="color-card">
+        <div class="color-card__swatch" style="background:${escape(value)}" data-swatch></div>
+        <div class="color-card__body">
+            <div class="color-card__head">
+                ${isNew
+                    ? `<input class="setup-field__input color-card__key-input" type="text" data-color-key value="${escape(key)}" required pattern="[a-zA-Z0-9]+([._-][a-zA-Z0-9]+)*" placeholder="如 accent" aria-label="配色名称" title="字母、数字、点、下划线或连字符">`
+                    : `<input type="hidden" data-color-key value="${escape(key)}"><label class="color-card__name" for="color-${index}">${escape(key)}</label>`}
+                <button type="button" class="button button--ghost button--sm color-card__remove" data-remove-color aria-label="删除配色${key ? ` ${escape(key)}` : ''}">删除</button>
+            </div>
+            <div class="color-inputs">
+                <input class="setup-field__input" type="color" value="${escape(value)}" data-color-picker aria-label="${key ? `${escape(key)} ` : ''}取色器">
+                <input class="setup-field__input" type="text" id="color-${index}" data-color-hex value="${escape(value)}" required pattern="#[0-9a-fA-F]{6}" aria-label="${key ? `${escape(key)} ` : ''}色值">
+            </div>
+        </div>
+    </div>`;
 }
 
 function colorsForm() {
-    const swatches = Object.entries(data.colors).map(([key, value]) => `<span class="palette-strip__item" style="background:${escape(value)}" title="${escape(key)}: ${escape(value)}"></span>`).join('');
+    const entries = Object.entries(data.colors);
+    const swatches = entries.map(([key, value]) => `<span class="palette-strip__item" style="background:${escape(value)}" title="${escape(key)}: ${escape(value)}"></span>`).join('');
     return `
     <div class="colors-workspace">
-        <div class="editor-page-head">
-            <p class="kicker">项目配色 / DESIGN.md</p>
-            <h2>配色规范</h2>
+        <div class="editor-page-head colors-page-head">
+            <div>
+                <p class="kicker">项目配色 / DESIGN.md</p>
+                <h2>配色规范</h2>
+            </div>
+            <button type="button" id="add-color" class="button button--primary button--sm">＋ 新增配色</button>
         </div>
-        <div class="palette-strip" aria-hidden="true">${swatches}</div>
+        <div class="palette-strip" id="palette-strip" aria-hidden="true">${swatches}</div>
         <form id="form" class="inspector-form">
             <fieldset class="inspector-form__body">
-                <div class="color-grid">${Object.entries(data.colors).map(([key, value], index) => `
-                    <div class="color-card">
-                        <div class="color-card__swatch" style="background:${escape(value)}" data-swatch="${index}"></div>
-                        <div class="color-card__body">
-                            <label class="color-card__name" for="color-${index}">${escape(key)}</label>
-                            <div class="color-inputs">
-                                <input class="setup-field__input" type="color" value="${escape(value)}" data-color="${index}" aria-label="${escape(key)} 取色器">
-                                <input class="setup-field__input" type="text" id="color-${index}" name="${escape(key)}" value="${escape(value)}" required pattern="#[0-9a-fA-F]{6}" aria-label="${escape(key)} 色值">
-                            </div>
-                        </div>
-                    </div>`).join('')}
+                <div class="color-grid" id="color-grid">${entries.length
+                    ? entries.map(([key, value], index) => renderColorCard(key, value, index, false)).join('')
+                    : '<p class="empty wide" id="colors-empty">暂无配色，点击右上角「＋ 新增配色」添加。</p>'}
                 </div>
             </fieldset>
             ${actions('保存配色')}
@@ -444,8 +593,9 @@ function render(draft) {
         asset = draft ?? data.catalog.assets.find((entry) => entry.id === selected) ?? { id: '', name: '', profile, format: defaultFormat, source: defaultSource, brief: '' };
         $('#panel').innerHTML = assetForm(asset, selected !== '__new__');
     } else if (tab === 'profiles') {
-        if (!Object.hasOwn(data.catalog.profiles, selected)) selected = Object.keys(data.catalog.profiles)[0];
-        $('#panel').innerHTML = profileForm(selected, data.catalog.profiles[selected]);
+        if (selected !== '__new__' && !Object.hasOwn(data.catalog.profiles, selected)) selected = Object.keys(data.catalog.profiles)[0] ?? '__new__';
+        const profile = data.catalog.profiles[selected] ?? { style: '', label: '', prompt: '', canvas: [512, 512], background: 'opaque', exports: [64, 128] };
+        $('#panel').innerHTML = profileForm(selected, profile, selected !== '__new__');
     } else {
         $('#panel').innerHTML = colorsForm();
     }
@@ -473,7 +623,9 @@ function render(draft) {
         if (await canLeave()) { syncDirtyState(false); render(); status('已撤销修改'); }
     });
     $('#cancel-new')?.addEventListener('click', async () => {
-        selected = data.catalog.assets[0]?.id ?? '__new__';
+        selected = tab === 'profiles'
+            ? (Object.keys(data.catalog.profiles)[0] ?? '__new__')
+            : (data.catalog.assets[0]?.id ?? '__new__');
         syncDirtyState(false);
         render();
     });
@@ -487,14 +639,14 @@ function render(draft) {
             $('#custom-canvas').hidden = !custom;
             form.elements.canvasWidth.disabled = !custom;
             form.elements.canvasHeight.disabled = !custom;
-            if (!custom) { form.elements.canvasWidth.value = profile.canvas[0]; form.elements.canvasHeight.value = profile.canvas[1]; }
+            if (!custom && profile) { form.elements.canvasWidth.value = profile.canvas[0]; form.elements.canvasHeight.value = profile.canvas[1]; }
             const source = data.sources.find((entry) => entry.file === form.elements.source.value);
             $('#headings').innerHTML = (source?.headings ?? []).map((heading) => `<option value="${escape(heading)}"></option>`).join('');
             const profileId = form.elements.profile.value;
-            $('#edit-profile').textContent = `共同风格 · ${labelFor(profileId)} ↗`;
-            $('#edit-profile').href = `${basePath}?tab=profiles&profile=${encodeURIComponent(profileId)}`;
-            $('#profile-spec').textContent = `${profile.canvas.join('×')} px · 导出 ${profile.exports.join('/')} px · ${profile.background === 'transparent' ? '透明' : '不透明'}`;
-            $('#profile-summary').textContent = profile.prompt;
+            $('#edit-profile').textContent = profileId ? `共同风格 · ${labelFor(profileId)} ↗` : '共同风格 ↗';
+            $('#edit-profile').href = profileId ? `${basePath}?tab=profiles&profile=${encodeURIComponent(profileId)}` : `${basePath}?tab=profiles`;
+            $('#profile-spec').textContent = profile ? `${profile.canvas.join('×')} px · 导出 ${profile.exports.join('/')} px · ${profile.background === 'transparent' ? '透明' : '不透明'}` : '未选择风格规格';
+            $('#profile-summary').textContent = profile?.prompt ?? '';
         };
         form.addEventListener('change', () => {
             sync();
@@ -507,24 +659,121 @@ function render(draft) {
             select('profiles', form.elements.profile.value);
         });
     } else if (tab === 'profiles') {
-        form.querySelectorAll('[data-jump-asset]').forEach((btn) => {
+        const exportsList = $('#profile-exports-list');
+        const ratioEl = $('#profile-aspect-ratio');
+        const syncProfileDimensions = () => {
+            const w = Number(form.elements.canvasWidth.value);
+            const h = Number(form.elements.canvasHeight.value);
+            if (ratioEl) ratioEl.textContent = formatAspectRatio(w, h);
+            const rows = [...exportsList.querySelectorAll('.profile-export-row')];
+            const canRemove = rows.length > 1;
+            for (const row of rows) {
+                const input = row.querySelector('[name="exportEdge"]');
+                const dims = row.querySelector('.profile-export-row__dims');
+                const removeBtn = row.querySelector('[data-remove-export]');
+                if (input && dims) {
+                    input.setCustomValidity('');
+                    dims.textContent = formatExportDimensions(w, h, Number(input.value));
+                }
+                if (removeBtn) {
+                    removeBtn.disabled = !canRemove;
+                    removeBtn.title = canRemove ? '删除此尺寸' : '至少保留一项导出尺寸';
+                }
+            }
+        };
+        form.elements.canvasWidth.addEventListener('input', syncProfileDimensions);
+        form.elements.canvasHeight.addEventListener('input', syncProfileDimensions);
+        exportsList?.addEventListener('input', (event) => {
+            if (event.target.matches('[name="exportEdge"]')) {
+                syncProfileDimensions();
+            }
+        });
+        exportsList?.addEventListener('click', (event) => {
+            const removeBtn = event.target.closest('[data-remove-export]');
+            if (!removeBtn) return;
+            const rows = exportsList.querySelectorAll('.profile-export-row');
+            if (rows.length <= 1) return;
+            removeBtn.closest('.profile-export-row')?.remove();
+            syncProfileDimensions();
+            markDirty();
+        });
+        $('#add-export-edge')?.addEventListener('click', () => {
+            const existingEdges = new Set([...exportsList.querySelectorAll('[name="exportEdge"]')].map((el) => Number(el.value)));
+            const suggested = [32, 48, 64, 96, 128, 256, 512, 1024].find((value) => !existingEdges.has(value)) ?? '';
+            const w = Number(form.elements.canvasWidth.value);
+            const h = Number(form.elements.canvasHeight.value);
+            exportsList.insertAdjacentHTML('beforeend', renderExportRow(suggested, w, h, true));
+            syncProfileDimensions();
+            markDirty();
+            const inputs = exportsList.querySelectorAll('[name="exportEdge"]');
+            inputs[inputs.length - 1]?.focus();
+        });
+        $('#remove-profile')?.addEventListener('click', async () => {
+            if (busy || selected === '__new__') return;
+            const confirmed = await confirmDialog(
+                '删除风格规格',
+                `确认删除“${labelFor(selected)}”（${selected}）？此操作不可撤销。`,
+                '删除',
+                { danger: true }
+            );
+            if (confirmed) save({ action: 'remove-profile', id: selected });
+        });
+        $('#panel').querySelectorAll('[data-jump-asset]').forEach((btn) => {
             btn.addEventListener('click', () => select('assets', btn.dataset.jumpAsset));
         });
     } else if (tab === 'colors') {
-        form.querySelectorAll('[data-color]').forEach((picker) => {
-            const idx = picker.dataset.color;
-            const text = $(`#color-${idx}`);
-            const swatch = form.querySelector(`[data-swatch="${idx}"]`);
-            picker.addEventListener('input', () => {
-                text.value = picker.value.toUpperCase();
-                if (swatch) swatch.style.background = text.value;
-            });
-            text.addEventListener('input', () => {
-                if (/^#[0-9a-f]{6}$/i.test(text.value)) {
-                    picker.value = text.value;
-                    if (swatch) swatch.style.background = text.value;
+        const colorGrid = $('#color-grid');
+        const paletteStrip = $('#palette-strip');
+        let nextColorIndex = colorGrid ? colorGrid.querySelectorAll('.color-card').length : 0;
+        const syncPaletteStrip = () => {
+            if (!paletteStrip || !colorGrid) return;
+            const cards = [...colorGrid.querySelectorAll('.color-card')];
+            paletteStrip.innerHTML = cards.map((card) => {
+                const key = card.querySelector('[data-color-key]')?.value.trim() || '未命名';
+                const hex = card.querySelector('[data-color-hex]')?.value.trim();
+                const bg = /^#[0-9a-f]{6}$/i.test(hex) ? hex : 'transparent';
+                return `<span class="palette-strip__item" style="background:${escape(bg)}" title="${escape(key)}: ${escape(hex)}"></span>`;
+            }).join('');
+        };
+        colorGrid?.addEventListener('input', (event) => {
+            const card = event.target.closest('.color-card');
+            if (!card) return;
+            const picker = card.querySelector('[data-color-picker]');
+            const hexInput = card.querySelector('[data-color-hex]');
+            const swatch = card.querySelector('[data-swatch]');
+            if (event.target === picker && hexInput) {
+                hexInput.value = picker.value.toUpperCase();
+                if (swatch) swatch.style.background = hexInput.value;
+                syncPaletteStrip();
+            } else if (event.target === hexInput && picker) {
+                if (/^#[0-9a-f]{6}$/i.test(hexInput.value)) {
+                    picker.value = hexInput.value;
+                    if (swatch) swatch.style.background = hexInput.value;
+                    syncPaletteStrip();
                 }
-            });
+            } else if (event.target.matches('[data-color-key]')) {
+                event.target.setCustomValidity('');
+                syncPaletteStrip();
+            }
+        });
+        colorGrid?.addEventListener('click', (event) => {
+            const removeBtn = event.target.closest('[data-remove-color]');
+            if (!removeBtn) return;
+            removeBtn.closest('.color-card')?.remove();
+            if (!colorGrid.querySelector('.color-card')) {
+                colorGrid.innerHTML = '<p class="empty wide" id="colors-empty">暂无配色，点击右上角「＋ 新增配色」添加。</p>';
+            }
+            syncPaletteStrip();
+            markDirty();
+        });
+        $('#add-color')?.addEventListener('click', () => {
+            if (!colorGrid) return;
+            $('#colors-empty')?.remove();
+            colorGrid.insertAdjacentHTML('beforeend', renderColorCard('', '#63BDE6', nextColorIndex++, true));
+            syncPaletteStrip();
+            markDirty();
+            const keys = colorGrid.querySelectorAll('[data-color-key]');
+            keys[keys.length - 1]?.focus();
         });
     }
 
@@ -536,12 +785,55 @@ function render(draft) {
         if (tab === 'assets') {
             save(assetChange(form));
         } else if (tab === 'profiles') {
-            save({ action: 'save-profile', id: selected, profile: { ...data.catalog.profiles[selected], prompt: values.prompt.trim(), canvas, background: values.background, exports: values.exports.trim().split(/[,，\s]+/).map(Number) } });
+            const exportInputs = [...form.querySelectorAll('[name="exportEdge"]')];
+            const seen = new Set();
+            for (const input of exportInputs) {
+                input.setCustomValidity('');
+                const edge = Number(input.value);
+                if (seen.has(edge)) {
+                    input.setCustomValidity('导出长边尺寸不能重复');
+                    form.reportValidity();
+                    return;
+                }
+                seen.add(edge);
+            }
+            const exports = exportInputs.map((input) => Number(input.value));
+            const isCreate = selected === '__new__';
+            const profileId = isCreate ? values.id.trim() : selected;
+            const baseProfile = isCreate ? { style: profileId } : data.catalog.profiles[selected];
+            save({
+                action: 'save-profile',
+                originalId: isCreate ? null : selected,
+                id: profileId,
+                profile: {
+                    ...baseProfile,
+                    label: values.label.trim(),
+                    prompt: values.prompt.trim(),
+                    canvas,
+                    background: values.background,
+                    exports
+                }
+            });
         } else {
-            save({ action: 'save-colors', colors: values });
+            const colors = {};
+            const cards = [...form.querySelectorAll('.color-card')];
+            for (const card of cards) {
+                const keyInput = card.querySelector('[data-color-key]');
+                const hexInput = card.querySelector('[data-color-hex]');
+                if (!keyInput || !hexInput) continue;
+                keyInput.setCustomValidity('');
+                const key = keyInput.value.trim();
+                if (Object.hasOwn(colors, key)) {
+                    keyInput.setCustomValidity('配色名称不能重复');
+                    form.reportValidity();
+                    return;
+                }
+                colors[key] = hexInput.value.trim();
+            }
+            save({ action: 'save-colors', colors });
         }
     });
-    if (tab === 'assets' && selected === '__new__') markDirty();
+    if ((tab === 'assets' || tab === 'profiles') && selected === '__new__') markDirty();
 }
 
 function assetChange(form) {
@@ -564,9 +856,95 @@ document.querySelectorAll('[data-inspector]').forEach((btn) => btn.addEventListe
 }));
 
 $('#add').addEventListener('click', async () => { if (data && await canLeave()) select('assets', '__new__'); });
+$('#add-profile').addEventListener('click', async () => { if (data && await canLeave()) select('profiles', '__new__'); });
 $('#search').addEventListener('input', () => { if (data) renderList(); });
 $('#category').addEventListener('change', () => { if (data) renderList(); });
 $('#reload').addEventListener('click', async () => { if (await canLeave()) load(); });
+
+let dragState = null;
+const listEl = $('#list');
+const clearDropIndicators = () => {
+    listEl.querySelectorAll('.object-item--dragging, .object-item--drop-before, .object-item--drop-after')
+        .forEach((el) => el.classList.remove('object-item--dragging', 'object-item--drop-before', 'object-item--drop-after'));
+};
+listEl.addEventListener('dragstart', (event) => {
+    if (busy || workflow.busy || !['assets', 'profiles'].includes(tab)) {
+        event.preventDefault();
+        return;
+    }
+    const item = event.target.closest('.object-item[draggable="true"]');
+    if (!item) return;
+    dragState = { id: item.dataset.id, kind: tab, targetId: null, insertAfter: false };
+    item.classList.add('object-item--dragging');
+    if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData('text/plain', item.dataset.id);
+    }
+});
+listEl.addEventListener('dragover', (event) => {
+    if (!dragState || dragState.kind !== tab) return;
+    const target = event.target.closest('.object-item[draggable="true"]');
+    if (!target) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    if (target.dataset.id === dragState.id) {
+        listEl.querySelectorAll('.object-item--drop-before, .object-item--drop-after')
+            .forEach((el) => el.classList.remove('object-item--drop-before', 'object-item--drop-after'));
+        dragState.targetId = null;
+        return;
+    }
+    const rect = target.getBoundingClientRect();
+    const insertAfter = event.clientY > rect.top + rect.height / 2;
+    if (dragState.targetId === target.dataset.id && dragState.insertAfter === insertAfter) return;
+    listEl.querySelectorAll('.object-item--drop-before, .object-item--drop-after')
+        .forEach((el) => el.classList.remove('object-item--drop-before', 'object-item--drop-after'));
+    target.classList.add(insertAfter ? 'object-item--drop-after' : 'object-item--drop-before');
+    dragState.targetId = target.dataset.id;
+    dragState.insertAfter = insertAfter;
+});
+listEl.addEventListener('drop', (event) => {
+    if (!dragState || dragState.kind !== tab) return;
+    event.preventDefault();
+    const { id: draggedId, targetId, insertAfter, kind } = dragState;
+    clearDropIndicators();
+    dragState = null;
+    if (!targetId || draggedId === targetId) return;
+    const visibleIds = [...listEl.querySelectorAll('.object-item[data-id]')].map((el) => el.dataset.id);
+    const fromIndex = visibleIds.indexOf(draggedId);
+    const toIndex = visibleIds.indexOf(targetId);
+    if (fromIndex < 0 || toIndex < 0) return;
+    const reorderedVisible = [...visibleIds];
+    const [moved] = reorderedVisible.splice(fromIndex, 1);
+    const targetPos = reorderedVisible.indexOf(targetId);
+    reorderedVisible.splice(insertAfter ? targetPos + 1 : targetPos, 0, moved);
+    if (JSON.stringify(reorderedVisible) === JSON.stringify(visibleIds)) return;
+    const fullIds = kind === 'assets'
+        ? data.catalog.assets.map((entry) => entry.id)
+        : Object.keys(data.catalog.profiles);
+    saveReorder(kind, mergeReorderedIds(fullIds, reorderedVisible));
+});
+listEl.addEventListener('dragend', () => {
+    clearDropIndicators();
+    dragState = null;
+});
+listEl.addEventListener('keydown', (event) => {
+    if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key) || !['assets', 'profiles'].includes(tab)) return;
+    const item = event.target.closest('.object-item[data-id]');
+    if (!item) return;
+    event.preventDefault();
+    const visibleIds = [...listEl.querySelectorAll('.object-item[data-id]')].map((el) => el.dataset.id);
+    const index = visibleIds.indexOf(item.dataset.id);
+    const nextIndex = event.key === 'ArrowUp' ? index - 1 : index + 1;
+    if (index < 0 || nextIndex < 0 || nextIndex >= visibleIds.length) return;
+    const reorderedVisible = [...visibleIds];
+    [reorderedVisible[index], reorderedVisible[nextIndex]] = [reorderedVisible[nextIndex], reorderedVisible[index]];
+    const fullIds = tab === 'assets'
+        ? data.catalog.assets.map((entry) => entry.id)
+        : Object.keys(data.catalog.profiles);
+    saveReorder(tab, mergeReorderedIds(fullIds, reorderedVisible)).then(() => {
+        listEl.querySelector(`.object-item[data-id="${CSS.escape(item.dataset.id)}"]`)?.focus();
+    });
+});
 window.addEventListener('keydown', (event) => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();

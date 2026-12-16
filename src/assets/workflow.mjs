@@ -131,6 +131,9 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
                 if (body.referenceImages !== undefined && !Array.isArray(body.referenceImages)) {
                     throw fail('参考原图列表格式无效。', 400);
                 }
+                if (body.selectedColors !== undefined && !Array.isArray(body.selectedColors)) {
+                    throw fail('配色选择列表格式无效。', 400);
+                }
                 const prepared = await prepare(root, body.assetId, {
                     ...opts,
                     registry,
@@ -141,6 +144,7 @@ export function createAssetWorkflow(root, { run, collect, status, ...rest } = {}
                     variant: randomUUID(),
                     edit: body.parent || undefined,
                     referenceImages: body.referenceImages,
+                    selectedColors: body.selectedColors,
                     correction: body.correction || ''
                 });
                 if (staged) prepared.staged = true;

@@ -42,7 +42,9 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
                 stagedExternal: [],
                 correction: '',
                 backdrop: 'game',
-                openPrompts: new Set()
+                openPrompts: new Set(),
+                colorsExpanded: false,
+                selectedColors: new Set()
             });
         }
         return drafts.get(id);
@@ -71,25 +73,33 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
         if (!ok) throw new Error('浏览器未允许写入剪贴板，请手动展开需求快照复制。');
     }
 
+    const getSelectedColorTokens = (currentDraft, colors = {}) =>
+        Object.keys(colors ?? {}).filter((token) => currentDraft?.selectedColors?.has(token));
+
     /**
      * Build the text-only prompt for clipboard copy, excluding image references and modification instructions.
      */
     function buildTextOnlyPrompt(currentAsset, currentDraft) {
         const data = getData();
         const profile = data.catalog.profiles[currentAsset.profile];
+        const profileLabel = (typeof profile?.label === 'string' && profile.label.trim())
+            ? profile.label.trim()
+            : (typeof data.config?.profileLabels?.[currentAsset.profile] === 'string' && data.config.profileLabels[currentAsset.profile].trim()
+                ? data.config.profileLabels[currentAsset.profile].trim()
+                : currentAsset.profile);
         const canvas = currentAsset.canvas ?? profile.canvas;
         const colors = data.colors ?? {};
-        const primaryColors = [colors.primary, colors.secondary, colors.surface].filter(Boolean);
-        const colorSummary = (primaryColors.length ? primaryColors : Object.values(colors).slice(0, 3)).join('、');
+        const selectedTokens = getSelectedColorTokens(currentDraft, colors);
+        const colorSummary = selectedTokens.map((token) => `${token} (${colors[token]})`).join('、');
         const stage = currentDraft.stage ?? 'production';
         const format = currentAsset.format ?? data.config?.defaultFormat ?? 'image';
         return [
-            `用途：${currentAsset.profile} 资产，${stage === 'explore' ? '视觉探索候选' : '独立交付候选'}。`,
+            `用途：${profileLabel} 资产，${stage === 'explore' ? '视觉探索候选' : '独立交付候选'}。`,
             `主体与画面要求：${currentAsset.brief}`,
             `视觉语言：${profile.prompt}`,
             '仅交付当前资产本身；其他资产、文字、动态数值与交互状态由程序组合，不绘制整套使用界面。',
             `画布：${canvas.join('x')}。背景：${profile.background === 'transparent' ? '真实透明，保留柔和半透明边缘' : '完整不透明背景'}。`,
-            `主色参考：${colorSummary}；文本与数字不入画。`,
+            ...(colorSummary ? [`配色参考：${colorSummary}；文本与数字不入画。`] : []),
             ...(format === 'svg' ? ['输出格式：请直接输出单个完整 <svg> 源码（显式设置 width、height 与 viewBox，仅使用呈现属性与基础矢量元素，不包含脚本、外部资源、文字或滤镜）。'] : []),
             '无文字、数字、水印或棋盘格背景。主体轮廓完整，小尺寸关键部件清晰。'
         ].join('\n');
@@ -1108,7 +1118,11 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
         const config = data?.config;
         const currentAsset = getAssetDraft?.() ?? targetAsset;
         const profile = data?.catalog?.profiles?.[currentAsset.profile];
-        const profileLabel = profile?.label ?? config?.profileLabels?.[currentAsset.profile] ?? currentAsset.profile;
+        const profileLabel = (typeof profile?.label === 'string' && profile.label.trim())
+            ? profile.label.trim()
+            : (typeof config?.profileLabels?.[currentAsset.profile] === 'string' && config.profileLabels[currentAsset.profile].trim()
+                ? config.profileLabels[currentAsset.profile].trim()
+                : currentAsset.profile);
         const canvas = currentAsset.canvas ?? profile?.canvas ?? [0, 0];
         const effectiveFormat = formatOverride ?? currentAsset.format ?? config?.defaultFormat ?? 'image';
         const isSvg = effectiveFormat === 'svg';
@@ -1130,6 +1144,10 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
         const activeCorrection = draft.referenceImages.length >= 1 ? (draft.correction?.trim() ?? '') : '';
         const blockingJob = jobs.find((job) => job.active || ['queued', 'running', 'unknown'].includes(job.status));
         const colors = data?.colors ?? {};
+        const allColorEntries = Object.entries(colors);
+        const selectedColorTokens = getSelectedColorTokens(draft, colors);
+        const selectedColorEntries = selectedColorTokens.map((token) => [token, colors[token]]);
+        const colorsExpanded = Boolean(draft.colorsExpanded);
         const deliveryRules = [
             '仅交付当前资产本身；其他资产、文字、动态数值与交互状态由程序组合，不绘制整套使用界面。',
             '无文字、数字、水印或棋盘格背景。主体轮廓完整，小尺寸关键部件清晰。',
@@ -1162,7 +1180,7 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
                         <span class="badge">${escape(stageLabels[stage] ?? stage)}</span>
                     </div>
                     <dl class="brief-meta-grid">
-                        <div><dt>资产类别</dt><dd>${escape(profileLabel)}（${escape(currentAsset.profile)}）</dd></div>
+                        <div><dt>资产类别</dt><dd>${escape(profileLabel)}</dd></div>
                         <div><dt>图像类型</dt><dd>${escape(formatLabels[effectiveFormat] ?? effectiveFormat)}</dd></div>
                         <div><dt>画布尺寸</dt><dd>${escape(`${canvas[0]} × ${canvas[1]} px`)}</dd></div>
                         <div><dt>背景要求</dt><dd>${escape(profile?.background === 'transparent' ? '真实透明' : '完整不透明背景')}</dd></div>
@@ -1177,16 +1195,43 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
                         <h4>共同风格描述</h4>
                         <p class="brief-prose">${escape(profile?.prompt ?? '')}</p>
                     </section>
-                    <section class="brief-section">
-                        <h4>项目配色参考</h4>
-                        <div class="brief-swatches">
-                            ${Object.entries(colors).map(([token, hex]) => `
-                                <span class="brief-swatch">
-                                    <i class="brief-swatch__dot" style="background:${escape(hex)}"></i>
-                                    <span>${escape(token)}</span>
-                                    <code>${escape(hex)}</code>
-                                </span>`).join('')}
+                    <section class="brief-section brief-colors" id="brief-colors-section">
+                        <div class="brief-colors__head">
+                            <div class="brief-colors__title-group">
+                                <h4>项目配色参考</h4>
+                                <span class="badge">${selectedColorEntries.length ? `已选 ${selectedColorEntries.length}/${allColorEntries.length}` : '未选'}</span>
+                            </div>
+                            <div class="brief-colors__controls">
+                                ${colorsExpanded && allColorEntries.length ? `
+                                    <button type="button" class="button button--ghost button--sm" id="colors-all-on" ${selectedColorEntries.length === allColorEntries.length ? 'disabled' : ''}>全部开启</button>
+                                    <button type="button" class="button button--ghost button--sm" id="colors-all-off" ${selectedColorEntries.length === 0 ? 'disabled' : ''}>全部关闭</button>
+                                ` : ''}
+                                <button type="button" class="button button--ghost button--sm" id="toggle-colors-expand" aria-expanded="${colorsExpanded ? 'true' : 'false'}">${colorsExpanded ? '收起' : '展开'}</button>
+                            </div>
                         </div>
+                        ${colorsExpanded
+                            ? (allColorEntries.length
+                                ? `<div class="brief-swatches">
+                                    ${allColorEntries.map(([token, hex]) => {
+                                        const active = draft.selectedColors.has(token);
+                                        return `<button type="button" class="brief-swatch brief-swatch--toggle" data-toggle-color="${escape(token)}" aria-pressed="${active ? 'true' : 'false'}">
+                                            <i class="brief-swatch__dot" style="background:${escape(hex)}"></i>
+                                            <span>${escape(token)}</span>
+                                            <code>${escape(hex)}</code>
+                                        </button>`;
+                                    }).join('')}
+                                </div>`
+                                : '<p class="hint">当前项目未配置配色。</p>')
+                            : (selectedColorEntries.length
+                                ? `<div class="brief-swatches">
+                                    ${selectedColorEntries.map(([token, hex]) => `
+                                        <span class="brief-swatch">
+                                            <i class="brief-swatch__dot" style="background:${escape(hex)}"></i>
+                                            <span>${escape(token)}</span>
+                                            <code>${escape(hex)}</code>
+                                        </span>`).join('')}
+                                </div>`
+                                : '<p class="hint">未选择配色参考（默认不包含颜色；展开后可选中所需配色）。</p>')}
                     </section>
                     <section class="brief-section">
                         <h4>交付规范</h4>
@@ -1321,6 +1366,31 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
 
         updateCliPill();
 
+        genPanel.querySelector('#toggle-colors-expand')?.addEventListener('click', () => {
+            draft.colorsExpanded = !draft.colorsExpanded;
+            render(asset);
+        });
+        genPanel.querySelector('#colors-all-on')?.addEventListener('click', () => {
+            if (!draft.colorsExpanded) return;
+            draft.selectedColors = new Set(Object.keys(colors));
+            render(asset);
+        });
+        genPanel.querySelector('#colors-all-off')?.addEventListener('click', () => {
+            if (!draft.colorsExpanded) return;
+            draft.selectedColors.clear();
+            render(asset);
+        });
+        genPanel.querySelectorAll('[data-toggle-color]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                if (!draft.colorsExpanded) return;
+                const token = btn.dataset.toggleColor;
+                if (!token) return;
+                if (draft.selectedColors.has(token)) draft.selectedColors.delete(token);
+                else draft.selectedColors.add(token);
+                render(asset);
+            });
+        });
+
         genPanel.querySelector('[name=route]')?.addEventListener('change', (event) => {
             draft.route = event.target.value;
             activeRoute = event.target.value;
@@ -1359,6 +1429,7 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
                         stage,
                         styleReference: effectiveStyleRef,
                         referenceImages: serializeReferenceImages(draft),
+                        selectedColors: getSelectedColorTokens(draft, colors),
                         correction: activeCorrection
                     })
                 });
@@ -1405,6 +1476,7 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
                     stage,
                     styleReference: effectiveStyleRef,
                     referenceImages: refPayload,
+                    selectedColors: getSelectedColorTokens(draft, colors),
                     correction: correctionText
                 };
             }, () => { notify('已提交预览生成'); });
@@ -1668,7 +1740,7 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
                         <button type="button" class="button button--primary button--sm" id="save-version" ${selected.status !== 'candidate' || selected.stale || selected.report?.errors.length ? 'disabled' : ''}>${selected.status === 'approved' ? '版本已保存' : '保存选中版本'}</button>
                     </div>
                 </div>
-                ${selected.stale ? `<p class="callout callout--danger">${escape(selected.stale)} 请按当前需求生成新候选。</p>` : ''}
+                ${selected.stale ? `<p class="callout callout--danger">${escape(selected.stale)}</p>` : ''}
                 ${selected.error ? `<p class="callout callout--danger">${escape(selected.error)}</p>` : ''}
                 ${selected.report?.errors.map((message) => `<p class="callout callout--danger">技术检查未通过：${escape(message)}</p>`).join('') ?? ''}
                 ${selected.report?.warnings.map((message) => `<p class="callout">${escape(message)}</p>`).join('') ?? ''}

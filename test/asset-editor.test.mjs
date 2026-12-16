@@ -137,18 +137,159 @@ test('editor: profile save affects derived job dimensions and invalidates existi
     assert.ok(job.prompt.includes(profile.prompt));
 });
 
-test('editor: color save preserves YAML comments, line endings, other tokens and Markdown exactly', async (t) => {
+test('editor: profile create, rename, and delete only when unreferenced', async (t) => {
     const root = await fixture(t);
-    const state = await readEditor(root);
+    let state = await readEditor(root);
+
+    // Referenced profile cannot be deleted
+    await assert.rejects(
+        saveEditor(root, { revision: state.revision, action: 'remove-profile', id: 'skill' }),
+        (error) => error.status === 409 && /引用/.test(error.message)
+    );
+
+    // Create new profile with label
+    state = await saveEditor(root, {
+        revision: state.revision,
+        action: 'save-profile',
+        originalId: null,
+        id: 'character-still',
+        profile: {
+            label: '角色立绘',
+            prompt: '日系赛璐璐立绘',
+            canvas: [1024, 1536],
+            exports: [128, 256],
+            background: 'transparent'
+        }
+    });
+    assert.equal(state.catalog.profiles['character-still'].label, '角色立绘');
+    assert.equal(state.catalog.profiles['character-still'].style, 'character-still');
+
+    // Duplicate ID on create fails
+    await assert.rejects(
+        saveEditor(root, {
+            revision: state.revision,
+            action: 'save-profile',
+            originalId: null,
+            id: 'character-still',
+            profile: { label: '重复', prompt: 'x', canvas: [512, 512], exports: [64], background: 'opaque' }
+        }),
+        /重复/
+    );
+
+    // Update name (label) and reject empty label
+    await assert.rejects(
+        saveEditor(root, {
+            revision: state.revision,
+            action: 'save-profile',
+            originalId: 'character-still',
+            id: 'character-still',
+            profile: { ...state.catalog.profiles['character-still'], label: '   ' }
+        }),
+        /名称/
+    );
+    state = await saveEditor(root, {
+        revision: state.revision,
+        action: 'save-profile',
+        originalId: 'character-still',
+        id: 'character-still',
+        profile: { ...state.catalog.profiles['character-still'], label: '角色全身立绘' }
+    });
+    assert.equal(state.catalog.profiles['character-still'].label, '角色全身立绘');
+
+    // Unreferenced profile can be deleted
+    state = await saveEditor(root, { revision: state.revision, action: 'remove-profile', id: 'character-still' });
+    assert.equal(Object.hasOwn(state.catalog.profiles, 'character-still'), false);
+});
+
+test('editor: color save supports add/delete and preserves YAML comments, line endings, other tokens and Markdown exactly', async (t) => {
+    const root = await fixture(t);
+    let state = await readEditor(root);
     const previous = await readFile(path.join(root, 'DESIGN.md'), 'utf8');
     const catalog = await readFile(path.join(root, 'art/catalog.json'), 'utf8');
+
+    // Modify existing value
     const colors = { ...state.colors, primary: '#123ABC' };
-    const saved = await saveEditor(root, { revision: state.revision, action: 'save-colors', colors });
+    let saved = await saveEditor(root, { revision: state.revision, action: 'save-colors', colors });
     assert.equal(saved.colors.primary, '#123ABC');
     assert.equal(await readFile(path.join(root, 'DESIGN.md'), 'utf8'), previous.replace('#63BDE6', '#123ABC'));
     assert.equal(await readFile(path.join(root, 'art/catalog.json'), 'utf8'), catalog);
-    await assert.rejects(saveEditor(root, { revision: saved.revision, action: 'save-colors', colors: { primary: '#123ABC' } }), /全部配色/);
-    await assert.rejects(saveEditor(root, { revision: saved.revision, action: 'save-colors', colors: { ...colors, primary: 'red' } }), /六位/);
+
+    // Add new color and delete an existing color while keeping comments, CRLF and other front-matter intact
+    const jobWithoutColors = await prepare(root, 'move.1.art', { detectLocal: false, variant: 'no-colors' });
+    const jobWithSecondary = await prepare(root, 'move.1.art', { detectLocal: false, variant: 'with-secondary', selectedColors: ['secondary'] });
+    saved = await saveEditor(root, {
+        revision: saved.revision,
+        action: 'save-colors',
+        colors: { primary: '#123ABC', surface: '#F8FDFF', accent: '#FF7AB8' }
+    });
+    // Deleting/adding unrelated colors must not expire a job with no selected colors,
+    // while deleting a selected color must expire the job that used it.
+    await checkCurrent(root, jobWithoutColors, { detectLocal: false });
+    await assert.rejects(checkCurrent(root, jobWithSecondary, { detectLocal: false }), /过期（colors）/);
+    assert.deepEqual(saved.colors, { primary: '#123ABC', surface: '#F8FDFF', accent: '#FF7AB8' });
+    const designAfterAddDelete = await readFile(path.join(root, 'DESIGN.md'), 'utf8');
+    assert.ok(designAfterAddDelete.includes('primary: "#123ABC" # 主色\r\n'));
+    assert.equal(designAfterAddDelete.includes('secondary:'), false);
+    assert.ok(designAfterAddDelete.includes('  accent: "#FF7AB8"\r\n'));
+    assert.ok(designAfterAddDelete.includes('typography: {size: 12}\r\n'));
+    assert.ok(designAfterAddDelete.endsWith('# 设计正文\r\n不能改写。\r\n'));
+
+    // Delete all colors and then add one back
+    saved = await saveEditor(root, { revision: saved.revision, action: 'save-colors', colors: {} });
+    assert.deepEqual(saved.colors, {});
+    saved = await saveEditor(root, { revision: saved.revision, action: 'save-colors', colors: { ink: '#112233' } });
+    assert.deepEqual(saved.colors, { ink: '#112233' });
+
+    // Reject invalid key or invalid hex
+    await assert.rejects(saveEditor(root, { revision: saved.revision, action: 'save-colors', colors: { 'bad key': '#123ABC' } }), /配色名称/);
+    await assert.rejects(saveEditor(root, { revision: saved.revision, action: 'save-colors', colors: { ink: 'red' } }), /六位/);
+});
+
+test('editor: reorder assets and profiles persists exact order and rejects mismatched lists', async (t) => {
+    const root = await fixture(t);
+    let state = await readEditor(root);
+
+    state = await saveEditor(root, {
+        revision: state.revision,
+        action: 'save-profile',
+        originalId: null,
+        id: 'character-still',
+        profile: { label: '角色立绘', prompt: '赛璐璐', canvas: [512, 512], exports: [64], background: 'transparent' }
+    });
+    state = await saveEditor(root, {
+        ...assetChange(state, { id: 'move.2.art', name: '第二张', profile: 'character-still' }),
+        originalId: null
+    });
+    state = await saveEditor(root, {
+        ...assetChange(state, { id: 'move.3.art', name: '第三张', profile: 'skill' }),
+        originalId: null
+    });
+
+    assert.deepEqual(state.catalog.assets.map((a) => a.id), ['move.1.art', 'move.2.art', 'move.3.art']);
+    assert.deepEqual(Object.keys(state.catalog.profiles), ['skill', 'character-still']);
+
+    state = await saveEditor(root, {
+        revision: state.revision,
+        action: 'reorder-assets',
+        ids: ['move.3.art', 'move.1.art', 'move.2.art']
+    });
+    assert.deepEqual(state.catalog.assets.map((a) => a.id), ['move.3.art', 'move.1.art', 'move.2.art']);
+
+    state = await saveEditor(root, {
+        revision: state.revision,
+        action: 'reorder-profiles',
+        ids: ['character-still', 'skill']
+    });
+    assert.deepEqual(Object.keys(state.catalog.profiles), ['character-still', 'skill']);
+
+    await assert.rejects(
+        saveEditor(root, { revision: state.revision, action: 'reorder-assets', ids: ['move.3.art', 'move.1.art'] }),
+        (error) => error.status === 409 && /不一致/.test(error.message)
+    );
+    await assert.rejects(
+        saveEditor(root, { revision: state.revision, action: 'reorder-profiles', ids: ['character-still', 'missing'] }),
+        (error) => error.status === 409 && /未知/.test(error.message)
+    );
 });
 
 test('editor HTTP: local page, API validation and persistent round-trip', async (t) => {
@@ -161,8 +302,24 @@ test('editor HTTP: local page, API validation and persistent round-trip', async 
     const html = await (await fetch(origin + '/dev/assets/edit')).text();
     assert.match(html, /SampleGame · 资产工作台/);
     assert.match(html, /\/__game-dev-tool\/style\.css/);
+    assert.ok(html.includes('id="add-profile"'));
     const client = await fetch(origin + '/dev/assets/editor.js');
     assert.match(client.headers.get('content-type'), /javascript/);
+    const editorJs = await client.text();
+    assert.ok(editorJs.includes('class="profile-layout"'));
+    assert.ok(editorJs.includes('class="profile-assets-pane"'));
+    assert.ok(editorJs.includes('class="wide profile-canvas-row"'));
+    assert.ok(editorJs.includes('id="profile-aspect-ratio"'));
+    assert.ok(editorJs.includes('id="profile-exports-list"'));
+    assert.ok(editorJs.includes('id="add-export-edge"'));
+    assert.ok(editorJs.includes('profile-export-row__dims'));
+    assert.ok(editorJs.includes('id="remove-profile"'));
+    assert.ok(editorJs.includes('id="add-color"'));
+    assert.ok(editorJs.includes('data-remove-color'));
+    assert.ok(editorJs.includes('data-color-key'));
+    assert.ok(editorJs.includes('reorder-assets'));
+    assert.ok(editorJs.includes('reorder-profiles'));
+    assert.ok(editorJs.includes('draggable="true"'));
     const state = await (await fetch(origin + '/dev/assets/api/editor')).json();
     assert.equal(state.config.profileLabels.skill, '技能插图');
     const headers = { 'Content-Type': 'application/json' };
