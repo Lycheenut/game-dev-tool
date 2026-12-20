@@ -95,7 +95,7 @@ try {
         const project = await readProject(root, { ...assetOptions, registry });
         console.log(`YAML 与清单通过：${project.assets.length} 项；母版 ${Object.keys(project.masters).length} 组。`);
         if (!registry.clis.length) {
-            console.log('未在本地检测到可用生图 CLI（默认探测：codex、antigravity、dreamina-canvas）；可通过网页工作台“复制提示词”或 game-asset-tool prompt 导出提示词。');
+            console.log('未在本地检测到可用生图 CLI（默认探测：antigravity、codex、dreamina-canvas）；可通过网页工作台“复制提示词”或 game-asset-tool prompt 导出提示词。');
         }
         for (const cli of registry.clis) {
             if (!cli.hasStatus) {

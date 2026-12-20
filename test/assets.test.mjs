@@ -227,7 +227,7 @@ async function cliOutput(directory, options = {}) {
 
 test('Codex adapter: native CLI contract, exact output collection and truthful model provenance', async (t) => {
     const root = await fixture(t);
-    const job = await prep(root, 'move.1.art');
+    const job = await prep(root, 'move.1.art', { route: 'codex' });
     let calls = 0;
     const options = {
         status: cliStatus,
@@ -253,7 +253,7 @@ test('Codex adapter: native CLI contract, exact output collection and truthful m
 
 test('Codex adapter: login failure does not consume a job, uncertain runs are never resubmitted', async (t) => {
     const root = await fixture(t);
-    const job = await prep(root, 'move.1.art');
+    const job = await prep(root, 'move.1.art', { route: 'codex' });
     await assert.rejects(runCodex(root, job.id, { status: async () => ({ authenticated: false }) }), /ChatGPT 登录/);
     assert.equal((await readJob(root, job.id)).status, 'prepared');
     let calls = 0;
@@ -268,7 +268,7 @@ test('Codex adapter: login failure does not consume a job, uncertain runs are ne
 
 test('Codex adapter: output outside the contracted task path is rejected', async (t) => {
     const root = await fixture(t);
-    const job = await prep(root, 'move.1.art');
+    const job = await prep(root, 'move.1.art', { route: 'codex' });
     await assert.rejects(runCodex(root, job.id, {
         status: cliStatus,
         execute: async ({ directory }) => {
@@ -284,7 +284,7 @@ test('Codex edits: reference order, mask attachment and protected pixels survive
     const parent = await approved(t, root);
     const maskFile = path.join(root, 'mask.png');
     await writeFile(maskFile, await picture());
-    const job = await prep(root, 'move.1.art', { stage: 'production', styleReference: 'master', edit: parent.id, mask: maskFile });
+    const job = await prep(root, 'move.1.art', { route: 'codex', stage: 'production', styleReference: 'master', edit: parent.id, mask: maskFile });
     const result = await runCodex(root, job.id, {
         status: cliStatus,
         execute: async ({ directory, args }) => {
@@ -621,7 +621,7 @@ test('Local CLI detection: default list includes codex/antigravity/dreamina-canv
             return cli.id === 'dreamina-canvas';
         }
     });
-    assert.deepEqual(seen, ['codex', 'antigravity', 'dreamina-canvas']);
+    assert.deepEqual(seen, ['antigravity', 'codex', 'dreamina-canvas']);
     assert.deepEqual(onlyDreamina.clis.map((cli) => cli.id), ['dreamina-canvas']);
     assert.equal(onlyDreamina.defaultRoute, 'dreamina-canvas');
 

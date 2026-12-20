@@ -22,8 +22,115 @@ export function computeDefaultZoomScale(imgWidth, imgHeight, containerWidth, con
     return Math.min(1, containerWidth / imgWidth, containerHeight / imgHeight);
 }
 
-export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDraft, onChange, onRequestStep, onRequestRefine, validateSpec, beforeGenerate, canSaveVersion, notify, confirm: confirmFn }) {
+const ZIP_CRC32_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        table[i] = c >>> 0;
+    }
+    return table;
+})();
+
+function zipCrc32(bytes) {
+    let crc = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) {
+        crc = ZIP_CRC32_TABLE[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+function zipDosDateTime(date = new Date()) {
+    const year = Math.min(2107, Math.max(1980, date.getFullYear()));
+    const dosTime = ((date.getHours() & 0x1F) << 11)
+        | ((date.getMinutes() & 0x3F) << 5)
+        | (Math.floor(date.getSeconds() / 2) & 0x1F);
+    const dosDate = (((year - 1980) & 0x7F) << 9)
+        | (((date.getMonth() + 1) & 0x0F) << 5)
+        | (date.getDate() & 0x1F);
+    return { dosTime, dosDate };
+}
+
+/**
+ * Build a standards-compliant uncompressed (STORE) ZIP archive in memory for browser fallback downloads.
+ */
+export function createStoreZip(entries, now = new Date()) {
+    const encoder = new TextEncoder();
+    const { dosTime, dosDate } = zipDosDateTime(now);
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+
+    for (const entry of entries) {
+        const nameBytes = encoder.encode(entry.name);
+        const data = entry.data instanceof Uint8Array ? entry.data : new Uint8Array(entry.data);
+        const checksum = zipCrc32(data);
+
+        const local = new Uint8Array(30 + nameBytes.length);
+        const localView = new DataView(local.buffer);
+        localView.setUint32(0, 0x04034B50, true);
+        localView.setUint16(4, 20, true);
+        localView.setUint16(6, 0x0800, true);
+        localView.setUint16(8, 0, true);
+        localView.setUint16(10, dosTime, true);
+        localView.setUint16(12, dosDate, true);
+        localView.setUint32(14, checksum, true);
+        localView.setUint32(18, data.byteLength, true);
+        localView.setUint32(22, data.byteLength, true);
+        localView.setUint16(26, nameBytes.length, true);
+        localView.setUint16(28, 0, true);
+        local.set(nameBytes, 30);
+        localParts.push(local, data);
+
+        const central = new Uint8Array(46 + nameBytes.length);
+        const centralView = new DataView(central.buffer);
+        centralView.setUint32(0, 0x02014B50, true);
+        centralView.setUint16(4, 20, true);
+        centralView.setUint16(6, 20, true);
+        centralView.setUint16(8, 0x0800, true);
+        centralView.setUint16(10, 0, true);
+        centralView.setUint16(12, dosTime, true);
+        centralView.setUint16(14, dosDate, true);
+        centralView.setUint32(16, checksum, true);
+        centralView.setUint32(20, data.byteLength, true);
+        centralView.setUint32(24, data.byteLength, true);
+        centralView.setUint16(28, nameBytes.length, true);
+        centralView.setUint16(30, 0, true);
+        centralView.setUint16(32, 0, true);
+        centralView.setUint16(34, 0, true);
+        centralView.setUint16(36, 0, true);
+        centralView.setUint32(38, 0, true);
+        centralView.setUint32(42, offset, true);
+        central.set(nameBytes, 46);
+        centralParts.push(central);
+
+        offset += local.byteLength + data.byteLength;
+    }
+
+    const centralSize = centralParts.reduce((sum, part) => sum + part.byteLength, 0);
+    const eocd = new Uint8Array(22);
+    const eocdView = new DataView(eocd.buffer);
+    eocdView.setUint32(0, 0x06054B50, true);
+    eocdView.setUint16(4, 0, true);
+    eocdView.setUint16(6, 0, true);
+    eocdView.setUint16(8, entries.length, true);
+    eocdView.setUint16(10, entries.length, true);
+    eocdView.setUint32(12, centralSize, true);
+    eocdView.setUint32(16, offset, true);
+    eocdView.setUint16(20, 0, true);
+
+    const output = new Uint8Array(offset + centralSize + eocd.byteLength);
+    let cursor = 0;
+    for (const part of [...localParts, ...centralParts, eocd]) {
+        output.set(part, cursor);
+        cursor += part.byteLength;
+    }
+    return output;
+}
+
+export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDraft, onChange, onRequestStep, onRequestRefine, validateSpec, beforeGenerate, canSaveVersion, notify, showMessage, confirm: confirmFn }) {
     const normalizedBase = basePath.replace(/\/$/, '');
+    const flashMessage = (message, kind = 'info', duration) => { showMessage?.(message, kind, duration); };
     const imageUrl = (job, edge) => `${normalizedBase}/image?job=${encodeURIComponent(job.id)}&edge=${edge}`;
     let state = { jobs: [], stagedJobs: [], states: {}, masters: {}, published: {} }, asset, busy = false, cli = null, lastSnapshot = '', activeRoute = 'codex', formatOverride = null;
     const drafts = new Map();
@@ -1408,7 +1515,11 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
             try {
                 await copyToClipboard(buildTextOnlyPrompt(latestAsset, draft));
                 notify('已复制纯文本需求（不含图像引用内容）', 'success');
-            } catch (error) { notify(error.message, 'error'); }
+                flashMessage('已复制纯文本需求（不含图像引用内容）', 'success');
+            } catch (error) {
+                notify(error.message, 'error');
+                flashMessage(error.message, 'error');
+            }
         });
 
         const exportBrief = async (ext, button) => {
@@ -1447,8 +1558,10 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
                 anchor.remove();
                 setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
                 notify(`已导出 .${ext}`, 'success');
+                flashMessage(`已导出 .${ext}`, 'success');
             } catch (error) {
                 notify(error.message, 'error');
+                flashMessage(error.message, 'error');
             } finally {
                 button.disabled = busy;
                 button.textContent = originalText;
@@ -1831,7 +1944,11 @@ export function createWorkflowUI({ basePath = '/dev/assets', getData, getAssetDr
                 try {
                     await copyToClipboard(target.prompt);
                     notify('已复制需求快照', 'success');
-                } catch (error) { notify(error.message, 'error'); }
+                    flashMessage('已复制需求快照', 'success');
+                } catch (error) {
+                    notify(error.message, 'error');
+                    flashMessage(error.message, 'error');
+                }
             });
         });
         stagePanel.querySelectorAll('[data-delete-job]').forEach((btn) => {

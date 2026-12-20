@@ -15,6 +15,7 @@ import {
     readJson,
     withLock
 } from '../src/assets/index.mjs';
+import { createStoreZip } from '../src/assets/workflow-client.mjs';
 
 async function fixture(t) {
     const root = await mkdtemp(path.join(os.tmpdir(), 'game-dev-tool-editor-'));
@@ -303,9 +304,25 @@ test('editor HTTP: local page, API validation and persistent round-trip', async 
     assert.match(html, /SampleGame · 资产工作台/);
     assert.match(html, /\/__game-dev-tool\/style\.css/);
     assert.ok(html.includes('id="add-profile"'));
+    assert.ok(html.includes('class="rail-category-row"'));
+    assert.ok(html.includes('id="export-category"'));
+    assert.ok(html.includes('id="top-message-container"'));
+    const css = await (await fetch(origin + '/__game-dev-tool/style.css')).text();
+    assert.ok(css.includes('.top-message-container'));
+    assert.ok(css.includes('#state-filters .filter-chip[data-state="issue"]'));
+    assert.ok(css.includes('.badge--state-issue'));
+    assert.ok(css.includes('.rail-category-row'));
     const client = await fetch(origin + '/dev/assets/editor.js');
     assert.match(client.headers.get('content-type'), /javascript/);
     const editorJs = await client.text();
+    assert.ok(editorJs.includes('scrollSelectedIntoView'));
+    assert.ok(editorJs.includes('showMessage'));
+    assert.ok(editorJs.includes('exportSelectedCategory'));
+    assert.ok(editorJs.includes('showDirectoryPicker'));
+    assert.ok(editorJs.includes('createStoreZip'));
+    const workflowJs = await (await fetch(origin + '/dev/assets/workflow.js')).text();
+    assert.ok(workflowJs.includes('flashMessage'));
+    assert.ok(workflowJs.includes('export function createStoreZip'));
     assert.ok(editorJs.includes('class="profile-layout"'));
     assert.ok(editorJs.includes('class="profile-assets-pane"'));
     assert.ok(editorJs.includes('class="wide profile-canvas-row"'));
@@ -330,4 +347,50 @@ test('editor HTTP: local page, API validation and persistent round-trip', async 
     assert.equal(saved.status, 200);
     assert.equal((await readJson(path.join(root, 'art/catalog.json'))).assets[0].brief, '</script><img src=x onerror=alert(1)>');
     assert.equal((await post()).status, 409);
+});
+
+test('createStoreZip: writes standards-compliant STORE ZIP with exact filenames and bytes', () => {
+    const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>');
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const zip = createStoreZip([
+        { name: 'ui.badge.svg', data: svgBytes },
+        { name: 'item.potion.png', data: pngBytes }
+    ], new Date('2026-12-20T12:30:40Z'));
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+
+    // EOCD at the end (no comment)
+    const eocdOffset = zip.byteLength - 22;
+    assert.equal(view.getUint32(eocdOffset, true), 0x06054B50);
+    assert.equal(view.getUint16(eocdOffset + 8, true), 2);
+    assert.equal(view.getUint16(eocdOffset + 10, true), 2);
+    const cdSize = view.getUint32(eocdOffset + 12, true);
+    const cdOffset = view.getUint32(eocdOffset + 16, true);
+    assert.equal(cdOffset + cdSize, eocdOffset);
+
+    // Parse central directory and verify corresponding local headers + payloads
+    const decoder = new TextDecoder();
+    const extracted = {};
+    let ptr = cdOffset;
+    for (let i = 0; i < 2; i++) {
+        assert.equal(view.getUint32(ptr, true), 0x02014B50);
+        assert.equal(view.getUint16(ptr + 10, true), 0); // STORE
+        const nameLen = view.getUint16(ptr + 28, true);
+        const compSize = view.getUint32(ptr + 20, true);
+        const uncompSize = view.getUint32(ptr + 24, true);
+        const localOffset = view.getUint32(ptr + 42, true);
+        assert.equal(compSize, uncompSize);
+        const name = decoder.decode(zip.subarray(ptr + 46, ptr + 46 + nameLen));
+        ptr += 46 + nameLen;
+
+        assert.equal(view.getUint32(localOffset, true), 0x04034B50);
+        assert.equal(view.getUint16(localOffset + 8, true), 0); // STORE
+        const localNameLen = view.getUint16(localOffset + 26, true);
+        const localName = decoder.decode(zip.subarray(localOffset + 30, localOffset + 30 + localNameLen));
+        assert.equal(localName, name);
+        const dataStart = localOffset + 30 + localNameLen;
+        extracted[name] = zip.subarray(dataStart, dataStart + uncompSize);
+    }
+    assert.equal(ptr, eocdOffset);
+    assert.deepEqual(extracted['ui.badge.svg'], svgBytes);
+    assert.deepEqual(extracted['item.potion.png'], pngBytes);
 });

@@ -1,4 +1,4 @@
-import { createWorkflowUI, stateLabels } from './workflow.js';
+import { createWorkflowUI, createStoreZip, stateLabels } from './workflow.js';
 
 const $ = (selector) => document.querySelector(selector);
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -143,6 +143,7 @@ const workflow = createWorkflowUI({
         };
     },
     notify: status,
+    showMessage,
     confirm: confirmDialog,
     onChange: () => { if (data) { renderFilters(); renderList(); renderHeading(); } },
     onRequestStep: (step) => setInspectorTab(step),
@@ -189,6 +190,55 @@ function status(message, kind = '') {
     el.className = `status-pill${kind ? ` status-pill--${kind}` : ''}`;
 }
 
+function showMessage(message, kind = 'info', duration = 2600) {
+    let container = $('#top-message-container');
+    if (!container) {
+        container = document.createElement('div');
+        container.id = 'top-message-container';
+        container.className = 'top-message-container';
+        container.setAttribute('aria-live', 'polite');
+        container.setAttribute('aria-atomic', 'true');
+        document.body.append(container);
+    }
+    const iconMap = { success: '✓', error: '!', warn: '!', info: 'i' };
+    const tone = Object.hasOwn(iconMap, kind) ? kind : 'info';
+    const toast = document.createElement('div');
+    toast.className = `top-message top-message--${tone}`;
+    toast.setAttribute('role', tone === 'error' ? 'alert' : 'status');
+    const icon = document.createElement('span');
+    icon.className = 'top-message__icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = iconMap[tone];
+    const text = document.createElement('span');
+    text.textContent = message;
+    toast.append(icon, text);
+    container.append(toast);
+    while (container.children.length > 3) {
+        container.firstElementChild?.remove();
+    }
+    window.setTimeout(() => {
+        toast.classList.add('top-message--leaving');
+        window.setTimeout(() => toast.remove(), 220);
+    }, duration);
+}
+
+function scrollSelectedIntoView({ block = 'center' } = {}) {
+    if (!['assets', 'profiles'].includes(tab) || !selected || selected === '__new__') return;
+    const list = $('#list');
+    const activeItem = list?.querySelector('.object-item[aria-current="true"]');
+    if (!list || !activeItem) return;
+    const listRect = list.getBoundingClientRect();
+    const itemRect = activeItem.getBoundingClientRect();
+    if (listRect.height <= 0) return;
+    const isVisible = itemRect.top >= listRect.top && itemRect.bottom <= listRect.bottom;
+    if (isVisible) return;
+    const itemOffsetTop = itemRect.top - listRect.top + list.scrollTop;
+    const targetTop = block === 'center'
+        ? itemOffsetTop - (list.clientHeight - itemRect.height) / 2
+        : (itemRect.top < listRect.top ? itemOffsetTop : itemOffsetTop - (list.clientHeight - itemRect.height));
+    list.scrollTop = Math.max(0, targetTop);
+}
+
 async function canLeave() {
     if (busy || workflow.busy) return false;
     if (!dirty) return true;
@@ -221,6 +271,7 @@ async function load() {
         syncCategoryOptions();
         await workflow.refresh(true);
         render();
+        scrollSelectedIntoView({ block: 'center' });
         status('就绪');
     } catch (error) { status(error.message, 'error'); }
     finally { busy = false; }
@@ -244,6 +295,9 @@ async function save(change) {
         syncCategoryOptions();
         await workflow.refresh(true);
         render();
+        if (change.action === 'save-asset' || change.action === 'save-profile') {
+            scrollSelectedIntoView({ block: 'nearest' });
+        }
         const removed = change.action === 'remove-asset' || change.action === 'remove-profile';
         status(removed ? '已删除' : '已保存', 'success');
         return true;
@@ -286,10 +340,12 @@ async function saveReorder(kind, ids) {
 
 async function select(nextTab, id) {
     if (!await canLeave()) return;
+    const changedTab = nextTab !== tab;
     tab = nextTab;
     selected = id;
     syncDirtyState(false);
     render();
+    if (changedTab) scrollSelectedIntoView({ block: 'center' });
     if (tab === 'profiles') {
         const target = selected === '__new__' ? $('#form [name=id]') : $('#form [name=label]');
         target?.focus();
@@ -855,10 +911,136 @@ document.querySelectorAll('[data-inspector]').forEach((btn) => btn.addEventListe
     setInspectorTab(btn.dataset.inspector);
 }));
 
+async function fetchExportAsset(target) {
+    const { asset, jobId, format } = target;
+    let ext = format === 'svg' ? 'svg' : 'png';
+    let response = format === 'svg'
+        ? await fetch(`${basePath}/source?job=${encodeURIComponent(jobId)}`)
+        : await fetch(`${basePath}/image?job=${encodeURIComponent(jobId)}&edge=original`);
+    if (format === 'svg' && response.status === 404) {
+        ext = 'png';
+        response = await fetch(`${basePath}/image?job=${encodeURIComponent(jobId)}&edge=original`);
+    }
+    if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+    }
+    return { filename: `${asset.id}.${ext}`, response };
+}
+
+function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+async function exportSelectedCategory() {
+    if (!data || busy || workflow.busy) return;
+    const category = $('#category')?.value || 'all';
+    const categoryLabel = category === 'all' ? '全部类别' : labelFor(category);
+    const matchingAssets = data.catalog.assets.filter((asset) => category === 'all' || asset.profile === category);
+    if (!matchingAssets.length) {
+        const msg = `「${categoryLabel}」暂无资产`;
+        status(msg);
+        showMessage(msg, 'warn');
+        return;
+    }
+    const exportTargets = [];
+    let skippedCount = 0;
+    for (const asset of matchingAssets) {
+        const approvedId = workflow.stateFor(asset.id)?.approved;
+        if (!approvedId) {
+            skippedCount += 1;
+            continue;
+        }
+        const job = workflow.jobsFor(asset.id).find((entry) => entry.id === approvedId);
+        exportTargets.push({ asset, jobId: approvedId, format: job?.spec?.format ?? asset.format ?? 'image' });
+    }
+    if (!exportTargets.length) {
+        const msg = `「${categoryLabel}」暂无可导出的已保存资产`;
+        status(msg);
+        showMessage(msg, 'warn');
+        return;
+    }
+
+    const canPickDirectory = typeof window.showDirectoryPicker === 'function';
+    let dirHandle = null;
+    if (canPickDirectory) {
+        try {
+            dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+        } catch (error) {
+            if (error?.name === 'AbortError') return;
+            status(`选择目录失败：${error.message}`, 'error');
+            showMessage(`选择目录失败：${error.message}`, 'error', 4000);
+            return;
+        }
+    }
+
+    const exportBtn = $('#export-category');
+    const originalLabel = exportBtn?.textContent ?? '导出';
+    if (exportBtn) {
+        exportBtn.disabled = true;
+        exportBtn.textContent = canPickDirectory ? '导出中…' : '打包中…';
+    }
+    let exportedCount = 0;
+    const failedAssets = [];
+    const zipEntries = [];
+    try {
+        for (const target of exportTargets) {
+            try {
+                const { filename, response } = await fetchExportAsset(target);
+                if (dirHandle) {
+                    const blob = await response.blob();
+                    const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
+                    const writable = await fileHandle.createWritable();
+                    await writable.write(blob);
+                    await writable.close();
+                } else {
+                    const bytes = new Uint8Array(await response.arrayBuffer());
+                    zipEntries.push({ name: filename, data: bytes });
+                }
+                exportedCount += 1;
+            } catch (error) {
+                failedAssets.push(`${target.asset.id}（${error.message}）`);
+            }
+        }
+        let targetText;
+        if (dirHandle) {
+            targetText = `已导出 ${exportedCount} 个资产到${dirHandle.name ? `「${dirHandle.name}」` : '所选目录'}`;
+        } else {
+            const zipFilename = `${category === 'all' ? 'all-assets' : category}.zip`;
+            if (exportedCount > 0) {
+                const zipBytes = createStoreZip(zipEntries);
+                downloadBlob(new Blob([zipBytes], { type: 'application/zip' }), zipFilename);
+            }
+            targetText = exportedCount > 0
+                ? `已打包导出 ${exportedCount} 个资产为「${zipFilename}」`
+                : '导出失败，未生成压缩包';
+        }
+        const parts = [targetText];
+        if (skippedCount > 0) parts.push(`跳过 ${skippedCount} 个未保存或已过期`);
+        if (failedAssets.length > 0) parts.push(`失败 ${failedAssets.length} 个`);
+        const summary = parts.join('，');
+        const kind = failedAssets.length > 0 ? (exportedCount > 0 ? 'warn' : 'error') : (exportedCount > 0 ? 'success' : 'warn');
+        status(summary, kind === 'warn' ? '' : kind);
+        showMessage(summary, kind, failedAssets.length > 0 ? 4500 : 3000);
+    } finally {
+        if (exportBtn) {
+            exportBtn.disabled = false;
+            exportBtn.textContent = originalLabel;
+        }
+    }
+}
+
 $('#add').addEventListener('click', async () => { if (data && await canLeave()) select('assets', '__new__'); });
 $('#add-profile').addEventListener('click', async () => { if (data && await canLeave()) select('profiles', '__new__'); });
 $('#search').addEventListener('input', () => { if (data) renderList(); });
 $('#category').addEventListener('change', () => { if (data) renderList(); });
+$('#export-category')?.addEventListener('click', exportSelectedCategory);
 $('#reload').addEventListener('click', async () => { if (await canLeave()) load(); });
 
 let dragState = null;

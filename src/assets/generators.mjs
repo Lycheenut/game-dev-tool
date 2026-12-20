@@ -4,11 +4,11 @@ import { pathToFileURL } from 'node:url';
 import { normalizeAssetOptions } from './options.mjs';
 import { localPath, readJob, checkCurrent } from './pipeline.mjs';
 import { createCliGenerator } from './cli-runner.mjs';
-import { codexGenerator } from './codex.mjs';
 import { antigravityGenerator } from './antigravity.mjs';
+import { codexGenerator } from './codex.mjs';
 import { dreaminaGenerator } from './dreamina.mjs';
 
-const builtinGenerators = [codexGenerator, antigravityGenerator, dreaminaGenerator];
+const builtinGenerators = [antigravityGenerator, codexGenerator, dreaminaGenerator];
 
 export async function loadProjectAssetConfig(root, opts) {
     if (opts.configFile === false || !opts.configFile) return {};
@@ -39,8 +39,8 @@ export async function resolveCliRegistry(root, options = {}) {
     const opts = normalizeAssetOptions(options);
     const fileConfig = await loadProjectAssetConfig(root, opts);
     const builtins = {
-        codex: true,
         antigravity: true,
+        codex: true,
         'dreamina-canvas': true,
         ...(fileConfig.builtins && typeof fileConfig.builtins === 'object' ? fileConfig.builtins : {}),
         ...(opts.builtins ?? {})

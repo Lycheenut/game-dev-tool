@@ -30,7 +30,10 @@
                     <input class="setup-field__input" id="search" type="search" placeholder="搜索资产名称或 ID" aria-label="搜索资产">
                     <button type="button" id="add" class="button button--primary button--sm">＋ 新增</button>
                 </div>
-                <select class="setup-field__input" id="category" aria-label="资产类别"><option value="all">全部类别</option></select>
+                <div class="rail-category-row">
+                    <select class="setup-field__input" id="category" aria-label="资产类别"><option value="all">全部类别</option></select>
+                    <button type="button" id="export-category" class="button button--secondary button--sm" title="将当前所选类别中已保存的资产导出到指定目录（不支持目录选择时打包为 ZIP 下载）">导出</button>
+                </div>
                 <nav id="state-filters" class="rail-filters" aria-label="资产状态"></nav>
             </div>
             <div id="profile-tools" class="rail-tools" hidden>
@@ -56,5 +59,6 @@
             </div>
         </section>
     </main>
+    <div id="top-message-container" class="top-message-container" aria-live="polite" aria-atomic="true"></div>
 </body>
 </html>

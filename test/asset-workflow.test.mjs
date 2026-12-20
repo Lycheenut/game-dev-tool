@@ -78,7 +78,7 @@ const svgRunner = (root, id, options) => runCodex(root, id, {
 
 test('workbench: saving a selected version needs no reviewer, preserves alternatives and tracks the last choice', async (t) => {
     const root = await fixture(t);
-    const workflow = createAssetWorkflow(root, { detectLocal: false, run: svgRunner });
+    const workflow = createAssetWorkflow(root, { detectLocal: false, defaultRoute: 'codex', run: svgRunner });
     const first = await workflow.action(await generation(root, workflow)); await workflow.idle();
     const second = await workflow.action(await generation(root, workflow)); await workflow.idle();
     const save = async (id, master = false) => {
@@ -107,7 +107,7 @@ test('workbench: saving a selected version needs no reviewer, preserves alternat
 
 test('workbench: saving a version still checks revision, current requirements and output integrity', async (t) => {
     const root = await fixture(t);
-    const workflow = createAssetWorkflow(root, { detectLocal: false, run: svgRunner });
+    const workflow = createAssetWorkflow(root, { detectLocal: false, defaultRoute: 'codex', run: svgRunner });
     const submitted = await workflow.action(await generation(root, workflow)); await workflow.idle();
     const job = (await workflow.snapshot()).jobs[0];
     const save = { action: 'save', job: submitted.job, revision: job.revision };
@@ -123,7 +123,7 @@ test('workbench: saving a version still checks revision, current requirements an
 
 test('workbench: rejection lineage, approval and master are tied to exact versions', async (t) => {
     const root = await fixture(t);
-    const workflow = createAssetWorkflow(root, { detectLocal: false, run: svgRunner });
+    const workflow = createAssetWorkflow(root, { detectLocal: false, defaultRoute: 'codex', run: svgRunner });
     const firstResult = await workflow.action(await generation(root, workflow));
     await workflow.idle();
     assert.equal((await listJobs(root)).length, 1);
@@ -154,6 +154,7 @@ test('workbench: generation releases project lock, changing requirements keeps o
     let calls = 0;
     const workflow = createAssetWorkflow(root, {
         detectLocal: false,
+        defaultRoute: 'codex',
         run: (project, id, options) => runCodex(project, id, {
             ...options,
             status: cliStatus,
@@ -181,6 +182,7 @@ test('workbench: uncertain result is collected after restart without invoking Co
     let calls = 0;
     const workflow = createAssetWorkflow(root, {
         detectLocal: false,
+        defaultRoute: 'codex',
         run: (project, id, options) => runCodex(project, id, {
             ...options,
             status: cliStatus,
@@ -198,7 +200,7 @@ test('workbench: uncertain result is collected after restart without invoking Co
 
 test('workbench: interrupted queue requires explicit resolution and technical failures cannot be approved', async (t) => {
     const root = await fixture(t);
-    const workflow = createAssetWorkflow(root, { detectLocal: false, run: svgRunner });
+    const workflow = createAssetWorkflow(root, { detectLocal: false, defaultRoute: 'codex', run: svgRunner });
     const result = await workflow.action(await generation(root, workflow)); await workflow.idle();
     const job = await readJob(root, result.job);
     job.status = 'queued'; job.runnerPid = 0; delete job.sha256;
@@ -217,13 +219,13 @@ test('workbench: interrupted queue requires explicit resolution and technical fa
 
 test('workbench: an older unresolved task blocks generation until explicitly ended, preserving newer candidates', async (t) => {
     const root = await fixture(t);
-    const workflow = createAssetWorkflow(root, { detectLocal: false, run: svgRunner });
-    const old = await prepare(root, 'ui.first', { detectLocal: false, variant: 'interrupted' });
+    const workflow = createAssetWorkflow(root, { detectLocal: false, defaultRoute: 'codex', run: svgRunner });
+    const old = await prepare(root, 'ui.first', { detectLocal: false, route: 'codex', variant: 'interrupted' });
     old.status = 'unknown'; old.attempts = [{ provider: 'codex-cli', error: 'connection failed' }];
     await saveJob(root, old);
     const newer = await workflow.action(await generation(root, workflow, { assetId: 'ui.second' }));
     await workflow.idle();
-    const current = await prepare(root, 'ui.first', { detectLocal: false, variant: 'later-success' });
+    const current = await prepare(root, 'ui.first', { detectLocal: false, route: 'codex', variant: 'later-success' });
     await svgRunner(root, current.id, {});
     const currentFile = path.join(jobDirectory(root, current.id), 'job.json');
     const currentRecord = await readFile(currentFile, 'utf8');
@@ -242,6 +244,7 @@ test('SVG code generation: isolated delivery, original source archive and unsafe
     const root = await fixture(t, 'svg');
     const workflow = createAssetWorkflow(root, {
         detectLocal: false,
+        defaultRoute: 'codex',
         run: (project, id, options) => runCodex(project, id, {
             ...options,
             status: cliStatus,
@@ -274,6 +277,7 @@ test('workbench: promoting a production candidate to master does not invalidate 
     let count = 0;
     const workflow = createAssetWorkflow(root, {
         detectLocal: false,
+        defaultRoute: 'codex',
         run: (project, id, options) => runCodex(project, id, {
             ...options,
             status: cliStatus,
@@ -296,7 +300,7 @@ test('workbench: promoting a production candidate to master does not invalidate 
 
 test('workbench HTTP: workflow serves UI, fixed PNG routes and source attachments', async (t) => {
     const root = await fixture(t);
-    const workflow = createAssetWorkflow(root, { detectLocal: false, status: cliStatus, run: svgRunner });
+    const workflow = createAssetWorkflow(root, { detectLocal: false, defaultRoute: 'codex', status: cliStatus, run: svgRunner });
     const middleware = createEditorMiddleware({ root, detectLocal: false }, workflow);
     const server = createServer((request, response) => middleware(request, response, () => { response.statusCode = 404; response.end(); }));
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -516,7 +520,7 @@ test('workbench HTTP: /api/editor returns only locally detected CLIs', async (t)
 
 test('workbench: deleting past candidates enforces confirmation, protects active/master/published versions and cleans approved archives', async (t) => {
     const root = await fixture(t, 'svg');
-    const workflow = createAssetWorkflow(root, { detectLocal: false, run: svgRunner });
+    const workflow = createAssetWorkflow(root, { detectLocal: false, defaultRoute: 'codex', run: svgRunner });
     const cand1 = await workflow.action(await generation(root, workflow)); await workflow.idle();
     const cand2 = await workflow.action(await generation(root, workflow, { stage: 'production' })); await workflow.idle();
     const cand3 = await workflow.action(await generation(root, workflow, { stage: 'production' })); await workflow.idle();
@@ -685,6 +689,7 @@ test('multi-reference generation: mixes current candidate, other-asset candidate
 
     const workflow = createAssetWorkflow(root, {
         detectLocal: false,
+        defaultRoute: 'codex',
         run: (project, id, options) => runCodex(project, id, {
             ...options,
             status: cliStatus,
@@ -750,6 +755,7 @@ test('brief export: renders valid DOCX and multi-page PDF with embedded other-as
 
     const workflow = createAssetWorkflow(root, {
         detectLocal: false,
+        defaultRoute: 'codex',
         run: (project, id, options) => runCodex(project, id, {
             ...options,
             status: cliStatus,
@@ -951,6 +957,7 @@ test('staged previews & mixed batch commit: stages multiple generated previews, 
     const root = await fixture(t, 'image');
     const workflow = createAssetWorkflow(root, {
         detectLocal: false,
+        defaultRoute: 'codex',
         run: (project, id, options) => runCodex(project, id, {
             ...options,
             status: cliStatus,
@@ -1186,6 +1193,7 @@ test('workbench preview split, zoom modal, candidate row radio placement, and or
     const png512 = await sharp({ create: { width: 512, height: 512, channels: 4, background: '#63BDE6' } }).png().toBuffer();
     const workflow = createAssetWorkflow(root, {
         detectLocal: false,
+        defaultRoute: 'codex',
         run: (project, id, options) => runCodex(project, id, {
             ...options,
             status: cliStatus,
