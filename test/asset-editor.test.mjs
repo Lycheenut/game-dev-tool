@@ -318,7 +318,7 @@ test('editor HTTP: local page, API validation and persistent round-trip', async 
     assert.ok(editorJs.includes('scrollSelectedIntoView'));
     assert.ok(editorJs.includes('showMessage'));
     assert.ok(editorJs.includes('exportSelectedCategory'));
-    assert.ok(editorJs.includes('showDirectoryPicker'));
+    assert.ok(!editorJs.includes('showDirectoryPicker'));
     assert.ok(editorJs.includes('createStoreZip'));
     const workflowJs = await (await fetch(origin + '/dev/assets/workflow.js')).text();
     assert.ok(workflowJs.includes('flashMessage'));

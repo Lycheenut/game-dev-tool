@@ -967,24 +967,11 @@ async function exportSelectedCategory() {
         return;
     }
 
-    const canPickDirectory = typeof window.showDirectoryPicker === 'function';
-    let dirHandle = null;
-    if (canPickDirectory) {
-        try {
-            dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
-        } catch (error) {
-            if (error?.name === 'AbortError') return;
-            status(`选择目录失败：${error.message}`, 'error');
-            showMessage(`选择目录失败：${error.message}`, 'error', 4000);
-            return;
-        }
-    }
-
     const exportBtn = $('#export-category');
     const originalLabel = exportBtn?.textContent ?? '导出';
     if (exportBtn) {
         exportBtn.disabled = true;
-        exportBtn.textContent = canPickDirectory ? '导出中…' : '打包中…';
+        exportBtn.textContent = '打包中…';
     }
     let exportedCount = 0;
     const failedAssets = [];
@@ -993,34 +980,21 @@ async function exportSelectedCategory() {
         for (const target of exportTargets) {
             try {
                 const { filename, response } = await fetchExportAsset(target);
-                if (dirHandle) {
-                    const blob = await response.blob();
-                    const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
-                    const writable = await fileHandle.createWritable();
-                    await writable.write(blob);
-                    await writable.close();
-                } else {
-                    const bytes = new Uint8Array(await response.arrayBuffer());
-                    zipEntries.push({ name: filename, data: bytes });
-                }
+                const bytes = new Uint8Array(await response.arrayBuffer());
+                zipEntries.push({ name: filename, data: bytes });
                 exportedCount += 1;
             } catch (error) {
                 failedAssets.push(`${target.asset.id}（${error.message}）`);
             }
         }
-        let targetText;
-        if (dirHandle) {
-            targetText = `已导出 ${exportedCount} 个资产到${dirHandle.name ? `「${dirHandle.name}」` : '所选目录'}`;
-        } else {
-            const zipFilename = `${category === 'all' ? 'all-assets' : category}.zip`;
-            if (exportedCount > 0) {
-                const zipBytes = createStoreZip(zipEntries);
-                downloadBlob(new Blob([zipBytes], { type: 'application/zip' }), zipFilename);
-            }
-            targetText = exportedCount > 0
-                ? `已打包导出 ${exportedCount} 个资产为「${zipFilename}」`
-                : '导出失败，未生成压缩包';
+        const zipFilename = `${category === 'all' ? 'all-assets' : category}.zip`;
+        if (exportedCount > 0) {
+            const zipBytes = createStoreZip(zipEntries);
+            downloadBlob(new Blob([zipBytes], { type: 'application/zip' }), zipFilename);
         }
+        const targetText = exportedCount > 0
+            ? `已打包导出 ${exportedCount} 个资产为「${zipFilename}」`
+            : '导出失败，未生成压缩包';
         const parts = [targetText];
         if (skippedCount > 0) parts.push(`跳过 ${skippedCount} 个未保存或已过期`);
         if (failedAssets.length > 0) parts.push(`失败 ${failedAssets.length} 个`);
