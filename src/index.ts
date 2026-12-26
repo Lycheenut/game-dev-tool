@@ -10,6 +10,11 @@ export {
     createAssetWorkbenchEntry,
 } from './DevMenu';
 
+export {
+    computeRasterSliceMetrics,
+    createRasterSliceElement,
+} from './RasterSlice';
+
 export type {
     ConfigModuleTree,
     ConfigRepository,
@@ -49,3 +54,11 @@ export type {
     DevToolsOptions,
     StaticRouteToolEntryOptions
 } from './DevMenu';
+
+export type {
+    AssetSliceInsets,
+    AssetSliceMeta,
+    AssetSliceMode,
+    RasterSliceMetrics,
+    RasterSliceRenderOptions
+} from './RasterSlice';

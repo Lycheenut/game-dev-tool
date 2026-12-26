@@ -10,6 +10,7 @@ export function normalizeAssetOptions(raw = {}) {
         catalogPath: raw.catalogPath ?? 'art/catalog.json',
         designPath: raw.designPath ?? 'DESIGN.md',
         mastersPath: raw.mastersPath ?? 'art/masters.json',
+        slicesPath: raw.slicesPath ?? 'art/ui-slices.json',
         approvedDir: raw.approvedDir ?? 'art/approved',
         publicDir: raw.publicDir ?? 'public',
         releasePrefix: raw.releasePrefix ?? 'assets',

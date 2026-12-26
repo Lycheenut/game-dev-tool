@@ -4,6 +4,7 @@ import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { inspectImage, normalizeImage, exportImage, compositeEdit, validateExternalImport, normalizeReferenceImageBytes, applyCropTransform } from './images.mjs';
 import { normalizeAssetOptions } from './options.mjs';
+import { readSliceConfig, exportAssetSlices } from './slices.mjs';
 
 export const workspace = '.asset-work';
 export const digest = (value) => createHash('sha256').update(value).digest('hex');
@@ -481,6 +482,7 @@ export async function release(root, version, ids, reviewer, options = {}) {
         entries[job.spec.assetId] = { job: id, sha256: job.sha256, canvas: job.spec.canvas, files: {} };
         jobs.push({ job, bytes });
     }
+    const sliceConfig = await readSliceConfig(root, opts);
     for (const { job, bytes } of jobs) {
         for (const edge of job.spec.exports) {
             const file = `${job.spec.assetId}-${edge}.png`;
@@ -488,6 +490,10 @@ export async function release(root, version, ids, reviewer, options = {}) {
             const output = await exportImage(bytes, job.spec, edge);
             await writeFile(localPath(root, `${base}/${file}`), output);
             entries[job.spec.assetId].files[edge] = `/${opts.releasePrefix}/releases/${version}/${file}`;
+        }
+        const sliceRule = sliceConfig?.assets?.[job.spec.assetId];
+        if (sliceRule) {
+            entries[job.spec.assetId].slice = await exportAssetSlices(root, version, job.spec.assetId, bytes, sliceRule, opts);
         }
     }
     const manifest = { version, reviewer, at: new Date().toISOString(), assets: entries };
@@ -503,6 +509,11 @@ export async function activateRelease(root, version, options = {}) {
     for (const entry of Object.values(manifest.assets)) {
         for (const file of Object.values(entry.files)) {
             await access(localPath(root, `${opts.publicDir}${file}`));
+        }
+        if (entry.slice?.parts && typeof entry.slice.parts === 'object') {
+            for (const file of Object.values(entry.slice.parts)) {
+                await access(localPath(root, `${opts.publicDir}${file}`));
+            }
         }
     }
     const manifestPath = localPath(root, `${opts.publicDir}/${opts.releasePrefix}/manifest.json`);

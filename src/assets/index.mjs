@@ -27,6 +27,17 @@ export {
     release,
     activateRelease
 } from './pipeline.mjs';
+export {
+    SLICE_MODES,
+    validateSliceRule,
+    validateSliceConfig,
+    computeSliceRegions,
+    inspectSliceCandidates,
+    sliceImageBytes,
+    readSliceConfig,
+    exportAssetSlices,
+    exportSlices
+} from './slices.mjs';
 export { readInputs, submitComfy, collectComfy } from './providers.mjs';
 export { createCliGenerator, executeCliProcess, svgPromptLines, commandExists } from './cli-runner.mjs';
 export { findCodex, codexStatus, readEvents, executeCodex, collectCodex, runCodex, codexGenerator } from './codex.mjs';

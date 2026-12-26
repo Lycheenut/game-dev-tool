@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { readProject, listJobs, buildAssetPrompt, prepare, importCandidate, decide, release, activateRelease, withLock, jobDirectory } from './pipeline.mjs';
+import { inspectSliceCandidates, exportSlices } from './slices.mjs';
 import { submitComfy, collectComfy } from './providers.mjs';
 import { resolveCliRegistry, runCli, collectCli, runBatch } from './generators.mjs';
 import { writeReview } from './review.mjs';
@@ -11,7 +12,7 @@ try {
     const { values, positionals } = parseArgs({
         allowPositionals: true,
         options: Object.fromEntries([
-            ...['root', 'project', 'config', 'comfy-subfolder', 'stage', 'format', 'route', 'variant', 'edit', 'mask', 'correction', 'styleReference', 'file', 'origin', 'workflow', 'reviewer', 'note', 'limit'].map((key) => [key, { type: 'string' }]),
+            ...['root', 'project', 'config', 'slices', 'comfy-subfolder', 'stage', 'format', 'route', 'variant', 'edit', 'mask', 'correction', 'styleReference', 'file', 'origin', 'workflow', 'reviewer', 'note', 'limit'].map((key) => [key, { type: 'string' }]),
             ['master', { type: 'boolean' }],
             ['help', { type: 'boolean', short: 'h' }]
         ])
@@ -21,6 +22,7 @@ try {
     const assetOptions = {
         ...(values.project ? { projectName: values.project } : {}),
         ...(values['comfy-subfolder'] ? { comfySubfolder: values['comfy-subfolder'] } : {}),
+        ...(values.slices ? { slicesPath: values.slices } : {}),
         ...(values.config ? { configFile: values.config, allowExternalConfig: true, requireConfigFile: true } : {})
     };
     const [command, ...args] = positionals;
@@ -48,6 +50,8 @@ try {
   game-asset-tool reject <job> --reviewer "姓名" --note "退回原因"
   game-asset-tool release <version> <job...> --reviewer "发布确认人"
   game-asset-tool rollback <version>           切换至已有发布版本
+  game-asset-tool slice-inspect <png...>       探测位图 UI 包围盒与可拉伸平直带
+  game-asset-tool slice-export [--slices path] 按切分表增量导出非 SVG UI 切片至当前发布版
   game-asset-tool review                       保存只读评审页（开发站点 /dev/assets）
 
 全局选项：--root <dir> --project <name> --config <file> --comfy-subfolder <name>
@@ -91,6 +95,23 @@ try {
             correction: values.correction ?? '',
             includeFormatRules: true
         }));
+    } else if (command === 'slice-inspect') {
+        if (!args.length) throw new Error('slice-inspect 需要至少一个 PNG 图片路径。');
+        for (const fileArg of args) {
+            const fullPath = path.resolve(root, fileArg);
+            const info = await inspectSliceCandidates(await readFile(fullPath));
+            console.log(`=== ${fileArg} (${info.width}x${info.height}) ===`);
+            if (!info.visibleCrop) {
+                console.log('  空画布（全透明）');
+                continue;
+            }
+            console.log(`  visibleCrop: x=${info.visibleCrop.x}, y=${info.visibleCrop.y}, width=${info.visibleCrop.width}, height=${info.visibleCrop.height}`);
+            if (info.opaqueBbox) {
+                console.log(`  opaqueBbox:  x=${info.opaqueBbox.x}, y=${info.opaqueBbox.y}, width=${info.opaqueBbox.width}, height=${info.opaqueBbox.height}`);
+            }
+            console.log(`  horizontalFlatSpans: ${JSON.stringify(info.horizontalFlatSpans)}`);
+            console.log(`  verticalFlatSpans:   ${JSON.stringify(info.verticalFlatSpans)}`);
+        }
     } else if (command === 'doctor') {
         const project = await readProject(root, { ...assetOptions, registry });
         console.log(`YAML 与清单通过：${project.assets.length} 项；母版 ${Object.keys(project.masters).length} 组。`);
@@ -131,6 +152,7 @@ try {
                 case 'reject': return decide(root, args[0], { ...values, ...assetOptions, reject: command === 'reject' });
                 case 'release': return release(root, args[0], args.slice(1), values.reviewer, assetOptions);
                 case 'rollback': return activateRelease(root, args[0], assetOptions);
+                case 'slice-export': return exportSlices(root, assetOptions);
                 case 'review': return writeReview(root, assetOptions);
                 default: throw new Error(`未知命令：${command}；使用 --help 查看说明。`);
             }
@@ -139,6 +161,7 @@ try {
         for (const entry of Array.isArray(result) ? result : [result]) {
             if (typeof entry === 'string') console.log(entry);
             else if (entry.id) console.log(`${entry.id}\n状态：${entry.status}\n任务包：${jobDirectory(root, entry.id, assetOptions)}${entry.report?.errors.length ? '\n检查未通过：' + entry.report.errors.join('；') : ''}`);
+            else if (Array.isArray(entry.exported)) console.log(`已同步 ${entry.exported.length} 项 UI 切片至版本：${entry.version}${entry.skipped.length ? `（跳过未发布：${entry.skipped.join(', ')}）` : ''}`);
             else console.log(`已激活资产版本：${entry.version}`);
         }
     }
